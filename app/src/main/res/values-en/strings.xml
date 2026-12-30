@@ -1,0 +1,3 @@
+<resources>
+    <string name="pin_reminder">Remember your PIN. Restoring requires the PIN used when the backup was made. Patterns and biometrics work only on this device.</string>
+</resources>

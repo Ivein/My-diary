@@ -1,0 +1,1 @@
+<resources><style name="Theme.Diary" parent="android:style/Theme.Material.NoActionBar"><item name="android:fontFamily">sans</item><item name="android:windowLightStatusBar">false</item><item name="android:windowActionModeOverlay">true</item><item name="android:colorAccent">#FFA2CC</item><item name="android:windowBackground">#211C2B</item></style></resources>

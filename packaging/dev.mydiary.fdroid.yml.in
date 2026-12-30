@@ -1,0 +1,33 @@
+Categories:
+  - Writing
+License: Apache-2.0
+SourceCode: https://github.com/@REPOSITORY@
+IssueTracker: https://github.com/@REPOSITORY@/issues
+
+AutoName: My diary
+
+RepoType: git
+Repo: https://github.com/@REPOSITORY@.git
+
+Builds:
+  - versionName: 2.7.5-beta3
+    versionCode: 40
+    commit: @COMMIT@
+    subdir: app
+    sudo:
+      - apt-get update
+      - apt-get install -y build-essential rustup
+    gradle:
+      - fdroid
+    rm:
+      - app/src/play
+    prebuild:
+      - sed -i '/"playImplementation"/d' build.gradle.kts
+      - rustup default stable
+      - rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+    ndk: r27d
+
+AutoUpdateMode: None
+UpdateCheckMode: None
+CurrentVersion: 2.7.5-beta3
+CurrentVersionCode: 40

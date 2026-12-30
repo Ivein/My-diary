@@ -1,0 +1,91 @@
+package dev.mydiary.presentation.ui.components
+
+import dev.mydiary.tr
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.unit.dp
+import dev.mydiary.domain.model.DriveBackup
+import dev.mydiary.data.remote.*
+import dev.mydiary.presentation.viewmodel.*
+import java.time.Instant
+
+@Composable fun RestoreDialog(state: AppState, dismiss: () -> Unit, reload: () -> Unit, legacy: () -> Unit,
+    checkCopy: (DriveBackup, String) -> Unit, restore: (DriveBackup, String) -> Unit) {
+    Browser(state, "Google Drive", state.backups, { it.id }, {
+        runCatching { dateLabel(Instant.parse(it.createdTime).toEpochMilli()) }.getOrDefault(it.name)
+    }, dismiss, reload, legacy) { item, pin, verify ->
+        if (verify) checkCopy(item, pin) else restore(item, pin)
+    }
+}
+
+@Composable fun CopiesDialog(vm: AppViewModel, state: AppState, d: Destination, dismiss: () -> Unit) {
+    val configured = state.stores[d]?.configured ?: return
+    val connecting = remember(d) { !configured }
+    if (configured && connecting) {
+        LaunchedEffect(Unit) { dismiss() }
+    } else if (configured) {
+        LaunchedEffect(d) { vm.listCopies(d) }
+        Browser(state, d.title, state.items, { it.id }, { dateLabel(it.time) + " · " + it.digest.take(6) },
+            dismiss, { vm.listCopies(d) }) { item, pin, verify -> vm.useCopy(d, item, pin, verify) }
+    } else if (d == Destination.DAV) {
+        var address by remember { mutableStateOf("") }
+        var user by remember { mutableStateOf("") }
+        var password by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { if (!state.busy) dismiss() }, title = { Text(tr("Подключить WebDAV", "Connect WebDAV")) },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item { Text(tr("Укажите полный HTTPS-адрес существующей папки и пароль приложения.", "Enter the full HTTPS URL of an existing folder and your app password.")) }
+                    item { OutlinedTextField(address, { address = it }, label = { Text(tr("Адрес папки", "Folder URL")) }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)) }
+                    item { OutlinedTextField(user, { user = it }, label = { Text(tr("Логин", "Username")) }, singleLine = true) }
+                    item { OutlinedTextField(password, { password = it }, label = { Text(tr("Пароль приложения", "App password")) }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)) }
+                    item { ErrorText(state.message) }
+                }
+            }, confirmButton = {
+                TextButton({ vm.connect(address, user.trim(), password); password = "" }, enabled = !state.busy && password.isNotEmpty()) { Text(tr("Подключить", "Connect")) }
+            }, dismissButton = { TextButton(dismiss, enabled = !state.busy) { Text(tr("Отмена", "Cancel")) } })
+    }
+}
+
+@Composable private fun <T : Any> Browser(state: AppState, title: String, copies: List<T>, id: (T) -> String, label: (T) -> String,
+    dismiss: () -> Unit, reload: () -> Unit, legacy: (() -> Unit)? = null, use: (T, String, Boolean) -> Unit) {
+    var selected by remember { mutableStateOf<T?>(null) }
+    var pin by remember { mutableStateOf("") }
+    val choice = selected
+    fun back() {
+        if (state.busy) return
+        if (choice == null) dismiss() else { selected = null; pin = "" }
+    }
+    AlertDialog(onDismissRequest = ::back, title = { Text(if (choice == null) title else tr("Восстановить дневник?", "Restore diary?")) },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                state.message?.let { item { Text(it) } }
+                if (choice == null) {
+                    if (copies.isEmpty() && !state.busy && state.message == null) item { Text(tr("Копий пока нет", "No backups yet")) }
+                    if (legacy != null) item { TextButton(legacy, enabled = !state.busy) { Text(tr("Искать и в старой папке", "Search the old folder too")) } }
+                    items(copies, key = id) { copy ->
+                        OutlinedButton({ selected = copy }, Modifier.fillMaxWidth(), enabled = !state.busy) { Text(label(copy)) }
+                    }
+                } else {
+                    item { Text(label(choice), style = MaterialTheme.typography.titleSmall) }
+                    item { Text(tr("Введите PIN на момент создания копии. При восстановлении текущие записи будут заменены, автокопирование отключится. Проверка не меняет дневник.", "Enter the PIN used to create the backup. Restoring replaces current entries and disables automatic backups. Verification keeps the diary intact.")) }
+                    item { OutlinedTextField(pin, { v -> if (v.length <= 6 && v.all { it in '0'..'9' }) pin = v },
+                        label = { Text(tr("PIN резервной копии", "Backup PIN")) }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)) }
+                    item { OutlinedButton({ use(choice, pin, true); pin = "" }, enabled = !state.busy && pin.length in 4..6) { Text(tr("Проверить без замены", "Verify only")) } }
+                }
+            }
+        }, confirmButton = {
+            if (choice == null) TextButton(reload, enabled = !state.busy) { Text(tr("Обновить", "Refresh")) }
+            else TextButton({ use(choice, pin, false); pin = "" }, enabled = !state.busy && pin.length in 4..6) { Text(tr("Заменить дневник", "Replace diary"), color = MaterialTheme.colorScheme.error) }
+        }, dismissButton = { TextButton(::back, enabled = !state.busy) { Text(if (choice == null) tr("Закрыть", "Close") else tr("Назад", "Back")) } })
+}

@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name" translatable="false">My diary</string>
+    <string name="pin_reminder">Запомните PIN. Для восстановления нужен PIN на момент создания копии. Рисунок и биометрия действуют только на этом устройстве.</string>
+</resources>

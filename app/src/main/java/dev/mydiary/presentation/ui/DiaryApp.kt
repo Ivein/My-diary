@@ -1,0 +1,289 @@
+package dev.mydiary.presentation.ui
+
+import dev.mydiary.tr
+
+import android.net.Uri
+import dev.mydiary.presentation.ui.components.LocalThumbnails
+import dev.mydiary.presentation.ui.components.Thumbnails
+import dev.mydiary.data.remote.Destination
+import dev.mydiary.presentation.ui.components.CopiesDialog
+import androidx.activity.compose.LocalActivity
+import androidx.compose.ui.graphics.luminance
+import androidx.core.view.WindowCompat
+import dev.mydiary.presentation.ui.theme.LocalPaper
+import dev.mydiary.presentation.ui.theme.Paper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import dev.mydiary.data.export.ExportFormat
+import dev.mydiary.presentation.ui.components.NavigationMotion
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import dev.mydiary.presentation.ui.components.LocalWeekend
+import dev.mydiary.presentation.ui.components.rememberWeekend
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavType
+import androidx.navigation.compose.*
+import androidx.navigation.navArgument
+import dev.mydiary.presentation.ui.components.RestoreDialog
+import dev.mydiary.presentation.ui.screens.*
+import dev.mydiary.presentation.viewmodel.*
+import java.util.UUID
+
+@Composable fun DiaryApp(vm: AppViewModel, chooseFile: () -> Unit, driveAction: (String) -> Unit, biometric: (Boolean) -> Unit) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val unlocked by vm.unlocked.collectAsStateWithLifecycle()
+    val entriesModel: EntriesViewModel = hiltViewModel()
+    val nav = rememberNavController()
+    val current by nav.currentBackStackEntryAsState()
+    val route = current?.destination?.route.orEmpty()
+    val page = unlocked && (route.startsWith("view/") || route.startsWith("edit/"))
+    val light = when (if (page) LocalPaper.current.paper else Paper.PLAIN) {
+        Paper.DARK -> false
+        Paper.BOOK -> true
+        else -> MaterialTheme.colorScheme.surface.luminance() > .5f
+    }
+    val window = LocalActivity.current?.window
+    SideEffect {
+        if (window != null) WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
+    var remote by remember { mutableStateOf<Destination?>(null) }
+    var folderTarget by rememberSaveable { mutableStateOf(Destination.LOCAL) }
+    var pickedFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { pickedFolder = it?.toString() }
+    LaunchedEffect(pickedFolder, unlocked, state.busy) {
+        val uri = pickedFolder
+        if (uri != null && unlocked && !state.busy) {
+            pickedFolder = null
+            vm.chooseFolder(Uri.parse(uri), folderTarget)
+        }
+    }
+    var showRestore by rememberSaveable { mutableStateOf(false) }
+    var format by rememberSaveable { mutableStateOf(ExportFormat.BACKUP) }
+    var destination by rememberSaveable { mutableStateOf<String?>(null) }
+    var source by rememberSaveable { mutableStateOf<String?>(null) }
+    var backupPin by remember { mutableStateOf("") }
+    // The picker can stop the activity and remove NavHost while the diary is locked.
+    var photoOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var photoOffset by rememberSaveable { mutableStateOf<Int?>(null) }
+    var photoAfter by rememberSaveable { mutableStateOf<String?>(null) }
+    var photoUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) {
+        photoUri = it?.toString()
+        if (it == null) photoOwner = null
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
+        destination = it?.toString()
+    }
+    // Separate contracts keep the correct MIME type even when launched before recomposition.
+    val createPdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { destination = it?.toString() }
+    val createMarkdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { destination = it?.toString() }
+    val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        vm.message(null)
+        source = it?.toString()
+    }
+    val localRestore = { openDocument.launch(arrayOf("*/*")) }
+    LaunchedEffect(destination, unlocked, state.busy) {
+        val uri = destination
+        if (uri != null && unlocked && !state.busy) {
+            destination = null
+            vm.exportFile(Uri.parse(uri), format)
+        }
+    }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(state.message) {
+        state.message?.let { message ->
+            if (message.startsWith(tr("Дневник восстановлен", "Diary restored"))) { showRestore = false; source = null; remote = null; backupPin = "" }
+            if (unlocked && !showRestore && remote == null && source == null) snackbar.showSnackbar(message)
+        }
+    }
+    Surface(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            if (!unlocked) {
+                // Subscribe while unlocking so Room can read in parallel with navigation.
+                // The repository emits no data until the session publishes an authenticated DB.
+                if (state.busy) LaunchedEffect(entriesModel) {
+                    entriesModel.feed.collect { }
+                }
+                PinScreen(pendingImport = state.transfer != null, pattern = state.pattern, delaySeconds = state.delaySeconds, attempts = state.attempts,
+                    patternLogin = vm::patternLogin, dav = { vm.message(null); remote = Destination.DAV }, setup = vm.setup, biometric = state.biometric, busy = state.busy, error = state.message,
+                    unlock = vm::unlock, bio = { biometric(false) }, localRestore = localRestore, restore = { showRestore = true; driveAction("restore") })
+            } else {
+                CompositionLocalProvider(LocalWeekend provides rememberWeekend(), LocalThumbnails provides remember { Thumbnails() }) {
+                    LaunchedEffect(state.transfer != null, unlocked, route) {
+                        if (state.transfer != null && route.isNotEmpty() && route != "import") {
+                            nav.navigate("import") { launchSingleTop = true }
+                        }
+                    }
+                    NavHost(navController = nav, startDestination = "list",
+                        enterTransition = { NavigationMotion.enter(targetState.destination.route) },
+                        exitTransition = { NavigationMotion.exit(targetState.destination.route) },
+                        popEnterTransition = { NavigationMotion.reveal(initialState.destination.route) },
+                        popExitTransition = { NavigationMotion.dismiss(initialState.destination.route) }) {
+                        composable("books") {
+                            BooksScreen(entriesModel) { nav.popBackStack() }
+                        }
+                        composable("capsules") {
+                            CapsulesScreen(entriesModel, { nav.popBackStack() }) { nav.navigate("view/$it") }
+                        }
+                        composable("year") {
+                            YearScreen(entriesModel, { nav.popBackStack() }) { nav.navigate("view/$it") }
+                        }
+                        composable("library") {
+                            MediaLibrary(entriesModel, { nav.popBackStack() }) { entry ->
+                                nav.navigate(if (entry.draft) "edit/${entry.id}" else "view/${entry.id}")
+                            }
+                        }
+                        composable("list") {
+                            ListScreen(entriesModel, section = { if (it == "import") vm.resetImport(); nav.navigate(it) }, library = { nav.navigate("library") }, create = { time -> nav.navigate("edit/${UUID.randomUUID()}?time=$time") },
+                                open = { entry -> nav.navigate(if (entry.draft) "edit/${entry.id}" else "view/${entry.id}") },
+                                edit = { entry -> nav.navigate("edit/${entry.id}") }, settings = { nav.navigate("settings") },
+                                onThisDay = { nav.navigate("memories") })
+                        }
+                        composable("memories") {
+                            MemoriesScreen(entriesModel, back = { nav.popBackStack() },
+                                open = { nav.navigate("view/${it.id}") })
+                        }
+                        composable("edit/{id}?time={time}", arguments = listOf(
+                            navArgument("id") { type = NavType.StringType },
+                            navArgument("time") { type = NavType.LongType; defaultValue = 0L }
+                        )) {
+                            val model: EditorViewModel = hiltViewModel()
+                            val page by model.entry.collectAsStateWithLifecycle()
+                            LaunchedEffect(page?.id, photoUri) {
+                                val uri = photoUri
+                                if (uri != null && page != null && page?.id == photoOwner) {
+                                    model.attach(context, Uri.parse(uri), photoAfter, photoOffset) { photoUri = null; photoOwner = null }
+                                }
+                            }
+                            EditorScreen(model, choosePhoto = { after, offset ->
+                                photoOffset = offset
+                                photoOwner = page?.id
+                                photoAfter = after
+                                pickPhoto.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }, back = { nav.popBackStack() }, saved = { id ->
+                                // A returning reader reloads on start; a new page opens its reader.
+                                val previous = nav.previousBackStackEntry?.destination?.route
+                                if (previous == "view/{id}") nav.popBackStack()
+                                else nav.navigate("view/$id") {
+                                    popUpTo("edit/{id}?time={time}") { inclusive = true }
+                                }
+                            })
+                        }
+                        composable("view/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) {
+                            val model: EntryViewModel = hiltViewModel()
+                            // Feed rows already carry the full text. Never put diary data in navigation arguments.
+                            val initial = remember(model) {
+                                val id = it.arguments?.getString("id")
+                                entriesModel.feed.value.firstOrNull { row -> row.id == id }
+                                    ?: entriesModel.entries.value.firstOrNull { row -> row.id == id }
+                                    ?: entriesModel.allEntries.value.firstOrNull { row -> row.id == id }
+                            }
+                            EntryScreen(model, initial, openRelated = { nav.navigate("view/$it") }, back = { nav.popBackStack() }, edit = { nav.navigate("edit/$it") },
+                                onTagClick = { tag -> entriesModel.searchTag(tag); nav.popBackStack("list", false) })
+                        }
+                        composable("settings") {
+                            val timing by vm.pinTiming.collectAsStateWithLifecycle()
+                            SettingsScreen(state, vm, { folderTarget = it; folder.launch(null) }, { vm.message(null); remote = it }, timing, entries = entriesModel, back = { nav.popBackStack() }, biometric = { if (it) biometric(true) else vm.disableBiometric() },
+                                automatic = { if (it) driveAction("automatic") else vm.automatic(false) }, signIn = { driveAction("connect") }, backup = { driveAction("backup") },
+                                restore = { showRestore = true; driveAction("restore") }, import = { vm.resetImport(); nav.navigate("import") },
+                                localRestore = localRestore, export = { selected ->
+                                    format = selected
+                                    val picker = when (selected) {
+                                        ExportFormat.BACKUP -> createDocument
+                                        ExportFormat.PDF -> createPdf
+                                        ExportFormat.MARKDOWN -> createMarkdown
+                                    }
+                                    picker.launch("MyDiary-${java.time.LocalDate.now()}.${selected.extension}")
+                                },
+                                logout = { entriesModel.resetFilters(); nav.popBackStack("list", false); vm.lock() })
+                        }
+                        composable("import") { ImportScreen(state, back = { vm.resetImport(); nav.popBackStack() }, choose = chooseFile, import = vm::importEntries, changeMood = vm::setImportMood, changeTime = vm::setImportTime) }
+                    }
+                }
+                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp))
+            }
+            LaunchedEffect(unlocked) { if (!unlocked) backupPin = "" }
+            if (!vm.setup || unlocked) remote?.let { d -> CopiesDialog(vm, state, d) { remote = null; vm.message(null) } }
+            val selectedSource = source
+            if (selectedSource != null && (!vm.setup || unlocked)) {
+                AlertDialog(onDismissRequest = { if (!state.busy) { source = null; backupPin = "" } },
+                    title = { Text(tr("Проверка и восстановление", "Verify and restore")) }, text = {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Text(tr("Введите PIN, который действовал при создании копии.", "Enter the PIN used when the backup was created."))
+                            if (vm.setup) Text(tr("Текущие записи будут заменены. Автокопирование отключится.", "This replaces current entries and turns off automatic backups."))
+                            OutlinedTextField(backupPin, { if (it.length <= 6 && it.all { c -> c in '0'..'9' }) backupPin = it },
+                                label = { Text(tr("PIN резервной копии", "Backup PIN")) }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                visualTransformation = PasswordVisualTransformation())
+                            TextButton(enabled = !state.busy && backupPin.length in 4..6, onClick = {
+                                vm.checkFile(Uri.parse(selectedSource), backupPin); backupPin = ""
+                            }) { Text(tr("Проверить без замены", "Verify only")) }
+                            state.message?.let { Text(it) }
+                        }
+                    }, confirmButton = {
+                        TextButton(enabled = !state.busy && backupPin.length in 4..6, onClick = {
+                            vm.restoreFile(Uri.parse(selectedSource), backupPin); backupPin = ""
+                        }) { Text(if (vm.setup) tr("Заменить дневник", "Replace diary") else tr("Восстановить", "Restore")) }
+                    }, dismissButton = { TextButton(enabled = !state.busy, onClick = { source = null; backupPin = "" }) { Text(tr("Отмена", "Cancel")) } })
+            }
+            if (showRestore && (!vm.setup || unlocked)) RestoreDialog(state, legacy = { driveAction("legacy") }, checkCopy = vm::checkDrive, dismiss = { showRestore = false }, reload = { driveAction("restore") }, restore = vm::restore)
+            if ((state.busy || state.export != null || state.transfer != null) && unlocked && !showRestore) Dialog(onDismissRequest = {}) {
+                val export = state.export
+                val transfer = state.transfer
+                val keepAwake = export != null || transfer != null
+                val view = androidx.compose.ui.platform.LocalView.current
+                DisposableEffect(view, keepAwake) {
+                    val original = view.keepScreenOn
+                    if (keepAwake) view.keepScreenOn = true
+                    onDispose { view.keepScreenOn = original }
+                }
+                Surface(shape = MaterialTheme.shapes.large) {
+                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (transfer != null) {
+                            Text(tr("Импорт из My Diary", "Import from My Diary"), style = MaterialTheme.typography.titleMedium)
+                            Text(transfer.stage)
+                            val total = transfer.total
+                            if (total == null || total == 0) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (transfer.done > 0) Text(transfer.done.toString())
+                            } else {
+                                LinearProgressIndicator(progress = { transfer.done.toFloat() / total },
+                                    modifier = Modifier.fillMaxWidth())
+                                Text(tr("${transfer.done} из $total · ${transfer.done * 100L / total}%", "${transfer.done} of $total · ${transfer.done * 100L / total}%"))
+                            }
+                        } else if (export == null) {
+                            Text(tr("Подождите немного…", "Please wait…"))
+                            LinearProgressIndicator()
+                        } else {
+                            Text(tr("Экспорт · ${export.format.label}", "Export · ${export.format.label}"), style = MaterialTheme.typography.titleMedium)
+                            val total = export.total
+                            if (total == null || export.done == total) {
+                                LinearProgressIndicator()
+                                Text(if (total == null) tr("Подготовка файла…", "Preparing file…") else tr("Завершаем запись файла…", "Finishing file…"))
+                            } else {
+                                LinearProgressIndicator(progress = { export.done.toFloat() / total })
+                                Text(tr("Записей обработано: ${export.done} из $total", "Entries processed: ${export.done} of $total"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,5 @@
+Write about your day, add photos and stickers, and find entries by date, mood or tag. Choose a page style and browse your memories on the calendar.
+
+Your diary is stored locally in an encrypted database. No account is required. Save encrypted backups to a file or a WebDAV server you control. Keep the PIN you used to make each backup.
+
+The F-Droid variant works without Google Play services. The interface is available in English and Russian.

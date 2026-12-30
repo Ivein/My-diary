@@ -1,0 +1,20 @@
+[package]
+name = "diaryexport"
+version = "1.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+lopdf = { version = "0.48.0", default-features = false }
+base64 = "0.22.1"
+jni = { version = "0.21.1", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
