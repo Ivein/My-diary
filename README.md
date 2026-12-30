@@ -1,8 +1,8 @@
 <p align="center"><img src="fastlane/metadata/android/en-US/images/icon.png" width="96" alt="My diary"></p>
 <h1 align="center">My diary</h1>
 <p align="center">A private journal for Android. Write offline, mark a mood and revisit a day on the calendar.</p>
-<p align="center"><a href="https://github.com/Ivein/My-diary/releases/download/v2.7.5-beta3/My-diary-2.7.5-beta3-fdroid.apk"><strong>Download APK</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Ivein/My-diary/releases/tag/v2.7.5-beta3">Release notes</a> &nbsp; · &nbsp; <a href="README.ru.md">По-русски</a></p>
-<p align="center"><sub>Android 8.0+ &nbsp; · &nbsp; 2.7.5-beta3 &nbsp; · &nbsp; 42 MiB &nbsp; · &nbsp; Apache-2.0</sub></p>
+<p align="center"><a href="https://github.com/Ivein/My-diary/releases/download/v2.8.0-beta1/My-diary-2.8.0-beta1-fdroid.apk"><strong>Download APK</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Ivein/My-diary/releases/tag/v2.8.0-beta1">Release notes</a> &nbsp; · &nbsp; <a href="README.ru.md">По-русски</a></p>
+<p align="center"><sub>Android 8.0+ &nbsp; · &nbsp; 2.8.0-beta1 &nbsp; · &nbsp; 42 MiB &nbsp; · &nbsp; Apache-2.0</sub></p>
 
 <p align="center">
   <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="31%" alt="Daytime journal with mood icons and tags">
@@ -29,7 +29,7 @@
 
 ## Install or update
 
-1. [Download the signed APK](https://github.com/Ivein/My-diary/releases/download/v2.7.5-beta3/My-diary-2.7.5-beta3-fdroid.apk) on your Android device. The source archives are for developers.
+1. [Download the signed APK](https://github.com/Ivein/My-diary/releases/download/v2.8.0-beta1/My-diary-2.8.0-beta1-fdroid.apk) on your Android device. The source archives are for developers.
 2. Open the file and select **Install** or **Update**. If Android asks, allow installation from the app that opened the file. You can turn this permission off afterwards.
 3. On first launch, create a PIN or restore an encrypted backup. English and Russian follow your device language. Android 13 and later also offer a per-app language setting.
 
@@ -37,11 +37,19 @@ Before updating, save an encrypted backup. If Android reports a signature confli
 
 ## Privacy and backups
 
-No account or Google Play services are required. Entries are stored locally in a SQLCipher database. Save an encrypted backup to a file or your own WebDAV server. **Keep the PIN used when the backup was made.** Changing your PIN does not change older backups. PDF and Markdown exports can contain readable private information.
+No account or Google Play services are required. Your journal stays on your device in an encrypted SQLCipher database. Save a backup to a file, share it with a cloud app through Android or send it to your own WebDAV server.
+
+Backups use .db by default. To add a separate password to new manual and scheduled .mydiary backups, choose **Settings → Backups → Set password**.
+
+**To restore a .mydiary file, keep both the PIN and the separate password used when you made it. Older .db files require only the original PIN.**
+
+Argon2id derives a key from your password of at least 12 characters. XChaCha20-Poly1305 encrypts the backup and verifies its integrity. Android Keystore protects the derived key for scheduled backups. The app does not store your password.
+
+Changing the password leaves existing files unchanged. Verify a new backup without replacing your diary before deleting an older copy. This setting does not cover sync or PDF and Markdown exports. [Format details](docs/backup-v1.md).
 
 This developer-signed beta uses the `fdroid` flavor (`dev.mydiary.fdroid`). It is distributed through GitHub Releases and is not listed in the main F-Droid catalog. The separate `play` flavor uses a different package and storage. You can transfer data with an encrypted backup.
 
-[Verify the download](https://github.com/Ivein/My-diary/releases/download/v2.7.5-beta3/My-diary-2.7.5-beta3-fdroid.apk.sha256) · [Report a bug](https://github.com/Ivein/My-diary/issues) · [License](LICENSE)
+[Verify the download](https://github.com/Ivein/My-diary/releases/download/v2.8.0-beta1/My-diary-2.8.0-beta1-fdroid.apk.sha256) · [Report a bug](https://github.com/Ivein/My-diary/issues) · [License](LICENSE)
 
 ## Build on Linux x86_64
 

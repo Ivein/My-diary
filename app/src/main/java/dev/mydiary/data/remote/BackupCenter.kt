@@ -168,7 +168,7 @@ class BackupCenter @Inject constructor(
         try {
             val digest = file.inputStream().use { it.transferChecked() }
             val now = System.currentTimeMillis()
-            val item = store.put("Diary-$now-$owner-$digest.db", file)
+            val item = store.put("Diary-$now-$owner-$digest.${file.extension}", file)
             store.read(item)
             currentCoroutineContext().ensureActive()
             val listing = store.list()

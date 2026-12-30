@@ -160,7 +160,7 @@ class DriveBackupManager @Inject constructor(
             val folder = "appDataFolder"
             val snapshot = session.snapshot()
             try {
-                val name = "diary_backup_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.db"
+                val name = "diary_backup_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.${snapshot.extension}"
                 val metadata = JSONObject().put("name", name).put("parents", JSONArray().put(folder))
                 val body = MultipartBody.Builder().setType("multipart/related".toMediaType())
                     .addPart(metadata.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
@@ -189,7 +189,7 @@ class DriveBackupManager @Inject constructor(
                 legacyFolder(token, "MyDiary", "root")?.let { legacyFolder(token, "Backups", it) } else null
             (current + legacy?.let { list(token, "trashed = false and '$it' in parents and mimeType != '$FOLDER'") }.orEmpty())
                 .sortedByDescending { it.optString("createdTime") }
-                .filter { it.getString("name").matches(Regex("diary_backup_[0-9]{8}_[0-9]{6}\\.db")) }
+                .filter { it.getString("name").matches(Regex("diary_backup_[0-9]{8}_[0-9]{6}\\.(?:db|mydiary)")) }
                 .map { DriveBackup(it.getString("id"), it.getString("name"), it.optString("createdTime")) }
         }
     }
@@ -205,11 +205,11 @@ class DriveBackupManager @Inject constructor(
             try {
                 execute(Request.Builder().url("$API/${backup.id}?alt=media").build(), token).use { response ->
                     val body = requireNotNull(response.body)
-                    require(body.contentLength() <= 512L * 1024 * 1024) { tr("Файл резервной копии слишком большой", "Backup file too large") }
+                    require(body.contentLength() <= dev.mydiary.data.local.BackupCrypto.MAX_BYTES) { tr("Файл резервной копии слишком большой", "Backup file too large") }
                     body.byteStream().use { input -> file.outputStream().use { output ->
                         val buffer = ByteArray(8192); var total = 0L
                         while (true) { val n = input.read(buffer); if (n < 0) break
-                            total += n; require(total <= 512L * 1024 * 1024) { tr("Файл резервной копии слишком большой", "Backup file too large") }; output.write(buffer, 0, n)
+                            total += n; require(total <= dev.mydiary.data.local.BackupCrypto.MAX_BYTES) { tr("Файл резервной копии слишком большой", "Backup file too large") }; output.write(buffer, 0, n)
                         }
                     } }
                 }

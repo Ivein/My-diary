@@ -1,0 +1,1 @@
+Optional separate password for .mydiary backups, including scheduled backups. Keep the original PIN and password. Existing .db backups remain readable.

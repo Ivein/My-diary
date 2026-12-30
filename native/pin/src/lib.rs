@@ -44,3 +44,4 @@ pub extern "system" fn Java_dev_mydiary_data_local_PinCrypto_nativeKey(
         .map(|array| array.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }
+mod backup;

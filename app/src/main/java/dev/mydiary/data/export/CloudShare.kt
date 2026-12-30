@@ -26,7 +26,7 @@ internal object CloudShare {
 
     fun cleanup(context: Context, now: Long = System.currentTimeMillis()) {
         directory(context).listFiles()?.forEach { file ->
-            if (file.isFile && file.name.startsWith("MyDiary-") && file.extension == "db" &&
+            if (file.isFile && file.name.startsWith("MyDiary-") && file.extension in setOf("db", "mydiary") &&
                 now - file.lastModified() >= lifetime) file.delete()
         }
     }
@@ -38,7 +38,7 @@ internal object CloudShare {
         val snapshot = session.snapshot()
         try {
             val time = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmmss"))
-            val file = File(dir, "MyDiary-$time-${java.util.UUID.randomUUID().toString().take(8)}.db")
+            val file = File(dir, "MyDiary-$time-${java.util.UUID.randomUUID().toString().take(8)}.${snapshot.extension}")
             // Both paths belong to the app cache. The live database is never exposed.
             check(snapshot.renameTo(file)) { tr("Не удалось подготовить файл копии", "Could not prepare the backup file") }
             try {

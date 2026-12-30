@@ -21,6 +21,7 @@ data class AppState(
     val export: ExportProgress? = null,
     val transfer: ImportProgress? = null,
     val pattern: Boolean = false, val delaySeconds: Int = 0, val attempts: Int = 0,
+    val protectedBackups: Boolean = false,
     val syncLinked: Boolean = false,
     val lastExchange: Pair<Long, String>? = null,
     val stores: Map<Destination, CopyStatus> = emptyMap(),
@@ -75,10 +76,10 @@ class AppViewModel @Inject constructor(
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             val settings = withContext(Dispatchers.IO) {
-                AppState(syncLinked = local.vault.syncLinked(), lastExchange = center.lastExchange(), stores = Destination.entries.associateWith(center::status), biometric = session.biometricEnabled, automatic = drive?.automatic == true,
+                AppState(protectedBackups = local.vault.protectedBackups, syncLinked = local.vault.syncLinked(), lastExchange = center.lastExchange(), stores = Destination.entries.associateWith(center::status), biometric = session.biometricEnabled, automatic = drive?.automatic == true,
                     lastBackup = drive?.lastBackup ?: 0L, backupError = drive?.lastError, signedIn = drive?.signedIn() == true)
             }
-            _state.update { it.copy(syncLinked = settings.syncLinked, lastExchange = settings.lastExchange, stores = settings.stores, biometric = settings.biometric, automatic = settings.automatic,
+            _state.update { it.copy(protectedBackups = settings.protectedBackups, syncLinked = settings.syncLinked, lastExchange = settings.lastExchange, stores = settings.stores, biometric = settings.biometric, automatic = settings.automatic,
                 lastBackup = settings.lastBackup, backupError = settings.backupError, signedIn = settings.signedIn) }
         }
     }
@@ -120,8 +121,13 @@ class AppViewModel @Inject constructor(
         val backups = load(); _state.update { it.copy(backups = backups) }
         if (backups.isEmpty()) message(tr("Резервных копий пока нет", "No backups yet"))
     }
-    fun restore(backup: DriveBackup, pin: String) = task {
-        requireNotNull(drive).restore(backup, pin.toCharArray())
+    fun configureBackups(current: String, replacement: String?) = task {
+        local.configureBackups(current.toCharArray(), replacement?.toCharArray())
+        message(tr("Защита новых копий обновлена", "Protection updated for future backups"))
+    }
+
+    fun restore(backup: DriveBackup, pin: String, secret: String) = task {
+        local.restore(requireNotNull(drive).download(backup), pin.toCharArray(), secret.toCharArray())
         restored()
     }
     private fun transfer(stage: String, action: suspend ((ImportProgress) -> Unit) -> Unit) {
@@ -201,8 +207,8 @@ class AppViewModel @Inject constructor(
             }
         }
     }
-    fun restoreFile(uri: Uri, pin: String) = task {
-        files.restore(uri, pin.toCharArray())
+    fun restoreFile(uri: Uri, pin: String, secret: String) = task {
+        files.restore(uri, pin.toCharArray(), secret = secret.toCharArray())
         restored()
     }
     private fun restored() {
@@ -230,14 +236,14 @@ class AppViewModel @Inject constructor(
         _state.update { it.copy(items = items) }
     }
     private fun verified(count: Int) = message(tr("Копия проверена. Записей в дневнике — $count.", "Backup verified. Diary entries: $count."))
-    fun checkDrive(item: DriveBackup, pin: String) = task {
-        verified(local.verify(requireNotNull(drive).download(item), pin.toCharArray()))
+    fun checkDrive(item: DriveBackup, pin: String, secret: String) = task {
+        verified(local.verify(requireNotNull(drive).download(item), pin.toCharArray(), secret.toCharArray()))
     }
-    fun checkFile(uri: Uri, pin: String) = task { verified(files.restore(uri, pin.toCharArray(), true)) }
-    fun useCopy(d: Destination, item: CopyItem, pin: String, verify: Boolean) = task {
+    fun checkFile(uri: Uri, pin: String, secret: String) = task { verified(files.restore(uri, pin.toCharArray(), true, secret.toCharArray())) }
+    fun useCopy(d: Destination, item: CopyItem, pin: String, verify: Boolean, secret: String) = task {
         val temp = center.download(d, item)
-        if (verify) verified(local.verify(temp, pin.toCharArray()))
-        else { local.restore(temp, pin.toCharArray()); restored() }
+        if (verify) verified(local.verify(temp, pin.toCharArray(), secret.toCharArray()))
+        else { local.restore(temp, pin.toCharArray(), secret.toCharArray()); restored() }
     }
     fun resetImport() {
         val old = state.value.preview

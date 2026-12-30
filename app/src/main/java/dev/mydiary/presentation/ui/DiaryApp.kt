@@ -76,6 +76,7 @@ import java.util.UUID
     var format by rememberSaveable { mutableStateOf(ExportFormat.BACKUP) }
     var destination by rememberSaveable { mutableStateOf<String?>(null) }
     var source by rememberSaveable { mutableStateOf<String?>(null) }
+    var backupSecret by remember(source, unlocked) { mutableStateOf("") }
     var backupPin by remember { mutableStateOf("") }
     // The picker can stop the activity and remove NavHost while the diary is locked.
     var photoOwner by rememberSaveable { mutableStateOf<String?>(null) }
@@ -209,7 +210,7 @@ import java.util.UUID
                                         ExportFormat.PDF -> createPdf
                                         ExportFormat.MARKDOWN -> createMarkdown
                                     }
-                                    picker.launch("MyDiary-${java.time.LocalDate.now()}.${selected.extension}")
+                                    picker.launch("MyDiary-${java.time.LocalDate.now()}.${if (selected == ExportFormat.BACKUP && state.protectedBackups) "mydiary" else selected.extension}")
                                 },
                                 logout = { entriesModel.resetFilters(); nav.popBackStack("list", false); vm.lock() })
                         }
@@ -231,14 +232,15 @@ import java.util.UUID
                                 label = { Text(tr("PIN резервной копии", "Backup PIN")) }, singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                 visualTransformation = PasswordVisualTransformation())
+                            dev.mydiary.presentation.ui.components.BackupPasswordField(backupSecret, { backupSecret = it })
                             TextButton(enabled = !state.busy && backupPin.length in 4..6, onClick = {
-                                vm.checkFile(Uri.parse(selectedSource), backupPin); backupPin = ""
+                                vm.checkFile(Uri.parse(selectedSource), backupPin, backupSecret); backupSecret = ""; backupPin = ""
                             }) { Text(tr("Проверить без замены", "Verify only")) }
                             state.message?.let { Text(it) }
                         }
                     }, confirmButton = {
                         TextButton(enabled = !state.busy && backupPin.length in 4..6, onClick = {
-                            vm.restoreFile(Uri.parse(selectedSource), backupPin); backupPin = ""
+                            vm.restoreFile(Uri.parse(selectedSource), backupPin, backupSecret); backupSecret = ""; backupPin = ""
                         }) { Text(if (vm.setup) tr("Заменить дневник", "Replace diary") else tr("Восстановить", "Restore")) }
                     }, dismissButton = { TextButton(enabled = !state.busy, onClick = { source = null; backupPin = "" }) { Text(tr("Отмена", "Cancel")) } })
             }

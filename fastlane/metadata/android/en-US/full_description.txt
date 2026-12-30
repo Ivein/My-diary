@@ -1,5 +1,7 @@
 Write about your day, add photos and stickers, and find entries by date, mood or tag. Choose a page style and browse your memories on the calendar.
 
-Your diary is stored locally in an encrypted database. No account is required. Save encrypted backups to a file or a WebDAV server you control. Keep the PIN you used to make each backup.
+No account or Google Play services are required. Your journal stays on your device in an encrypted SQLCipher database. Save a backup to a file, share it with a cloud app through Android or send it to your own WebDAV server.
+
+Backups use .db by default. To add a separate password to new manual and scheduled .mydiary backups, choose Settings → Backups → Set password. To restore a .mydiary file, keep both the PIN and the separate password used when you made it. Older .db files require only the original PIN.
 
 The F-Droid variant works without Google Play services. The interface is available in English and Russian.

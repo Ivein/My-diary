@@ -22,7 +22,7 @@ class EncryptedDiaryTest {
     @Before fun setup() = runBlocking {
         System.loadLibrary("sqlcipher")
         context.deleteDatabase("diary.db")
-        val vault = KeyVault(context); vault.clearPinMetadata(); vault.failedAttempts = 0; vault.blockedUntil = 0
+        val vault = KeyVault(context); vault.removeBackupKey(); vault.clearPinMetadata(); vault.failedAttempts = 0; vault.blockedUntil = 0
         session = DiarySession(context, vault); repo = DiaryRepositoryImpl(session)
     }
     @After fun clean() = runBlocking { session.lock(); context.deleteDatabase("diary.db"); Unit }
@@ -432,6 +432,47 @@ class EncryptedDiaryTest {
             check(importer.preview(uri).entries.isEmpty())
         } finally { file.delete() }
         Unit
+    }
+
+    @Test fun portableProtectedBackup() = runBlocking {
+        fun pin() = "123456".toCharArray()
+        fun password() = "снежный декабрь 🔐".toCharArray()
+        session.unlock(pin(), pin())
+        val page = Entry("private", "Зима", "Снег", 12345L)
+        repo.save(page)
+        val input = password()
+        session.configureBackups(charArrayOf(), input)
+        check(input.all { it.code == 0 })
+        val snapshot = session.snapshot()
+        try {
+            check(snapshot.extension == "mydiary")
+            session.lock()
+            val files = dev.mydiary.data.export.DiaryFiles(context, session)
+            val uri = requireNotNull(files.shareBackup().clipData?.getItemAt(0)?.uri)
+            check(uri.lastPathSegment?.endsWith(".mydiary") == true)
+            check(files.restore(uri, pin(), true, password()) == 1)
+            session.unlock(pin())
+            val bytes = snapshot.readBytes()
+            check(bytes.take(7).toByteArray().decodeToString() == "MYDIARY")
+            fun copy() = File.createTempFile("check-", ".mydiary", context.cacheDir).apply { writeBytes(bytes) }
+            check(runCatching { session.configureBackups("wrong".toCharArray(), null) }.isFailure)
+            session.configureBackups(password(), "new password 2".toCharArray())
+            session.configureBackups("new password 2".toCharArray(), null)
+            session.snapshot().also { check(it.extension == "db"); it.delete() }
+            repo.save(page.copy(body = "Весна"))
+            check(runCatching { session.restore(copy(), pin(), "wrong".toCharArray()) }.isFailure)
+            check(runCatching { session.restore(copy(), "123457".toCharArray(), password()) }.isFailure)
+            val corrupt = copy().apply { writeBytes(bytes.dropLast(1).toByteArray()) }
+            check(runCatching { session.restore(corrupt, pin(), password()) }.isFailure)
+            check(repo.get(page.id)?.body == "Весна")
+            val secret = password()
+            check(session.verify(copy(), pin(), secret) == 1)
+            check(secret.all { it.code == 0 })
+            session.lock()
+            session.restore(copy(), pin(), password())
+            session.unlock(pin())
+            check(repo.get(page.id)?.body == page.body)
+        } finally { snapshot.delete() }
     }
 
     @Test fun shareEncryptedBackupWithoutDriveLogin() = runBlocking {

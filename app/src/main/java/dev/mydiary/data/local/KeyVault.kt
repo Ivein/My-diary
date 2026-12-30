@@ -19,6 +19,13 @@ import javax.inject.Singleton
 /** Private preferences contain ciphertext only. AES keys are non-exportable Keystore keys. */
 @Singleton
 class KeyVault @Inject constructor(@ApplicationContext context: Context) {
+    companion object { internal const val BACKUP = "backupProfileV1" }
+    val protectedBackups get() = prefs.contains(BACKUP)
+    internal fun removeBackupKey() {
+        check(prefs.edit().remove(BACKUP).commit())
+        if (store.containsAlias("diary.backups")) store.deleteEntry("diary.backups")
+    }
+    private fun storageKey(name: String) = key(if (name == BACKUP) "diary.backups" else "diary.metadata")
     private val boot = android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
     private val prefs = context.getSharedPreferences("vault", Context.MODE_PRIVATE)
     private val store get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -35,13 +42,13 @@ class KeyVault @Inject constructor(@ApplicationContext context: Context) {
     private fun decode(value: String) = Base64.decode(value, Base64.NO_WRAP)
     fun seal(name: String, value: ByteArray) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key("diary.metadata"))
+        cipher.init(Cipher.ENCRYPT_MODE, storageKey(name))
         check(prefs.edit().putString(name, encode(cipher.iv + cipher.doFinal(value))).commit())
     }
     fun read(name: String): ByteArray? {
         val blob = prefs.getString(name, null)?.let(::decode) ?: return null
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key("diary.metadata"), GCMParameterSpec(128, blob.copyOfRange(0, 12)))
+        cipher.init(Cipher.DECRYPT_MODE, storageKey(name), GCMParameterSpec(128, blob.copyOfRange(0, 12)))
         return cipher.doFinal(blob.copyOfRange(12, blob.size))
     }
     fun biometricEncryptCipher(): Cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {

@@ -13,6 +13,9 @@ jni = { version = "0.21.1", default-features = false }
 pbkdf2 = { version = "0.12.2", default-features = false, features = ["hmac"] }
 sha2 = "0.10.9"
 zeroize = "1.8"
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.10.1", features = ["stream"] }
+getrandom = "0.2"
 
 [profile.release]
 lto = true

@@ -248,6 +248,17 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
         } finally { context.deleteDatabase(name) }
     }
 
+    suspend fun configureBackups(old: CharArray, replacement: CharArray?) {
+        try {
+            withContext(Dispatchers.IO) {
+                gate.withLock {
+                    check(_database.value != null) { tr("Разблокируйте дневник", "Unlock the diary") }
+                    BackupCrypto.configure(vault, old, replacement)
+                }
+            }
+        } finally { old.fill('\u0000'); replacement?.fill('\u0000') }
+    }
+
     suspend fun snapshot(): File = withContext(Dispatchers.IO) {
         gate.withLock {
             val db = _database.value
@@ -256,16 +267,20 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
             require(file.length() in 4096L..(512L * 1024 * 1024)) { tr("Размер копии вне допустимого диапазона (до 512 МБ)", "Invalid backup size (maximum 512 MB)") }
             check(!File(file.path + "-journal").let { it.exists() && it.length() > 0 }) { tr("Сначала откройте дневник для завершения записи", "Open your diary to finish saving") }
             // TRUNCATE journal + all writers behind gate: never upload an incomplete WAL snapshot.
-            val snapshot = File.createTempFile("diary-snapshot-", ".db", context.cacheDir)
-            try { file.copyTo(snapshot, overwrite = true) }
-            catch (e: Exception) { snapshot.delete(); throw e }
+            val protect = vault.protectedBackups
+            val snapshot = File.createTempFile("diary-snapshot-", if (protect) ".mydiary" else ".db", context.cacheDir)
+            try {
+                if (protect) BackupCrypto.encrypt(vault, file, snapshot) else file.copyTo(snapshot, overwrite = true)
+                snapshot
+            } catch (e: Throwable) { snapshot.delete(); throw e }
         }
     }
-    suspend fun restore(candidate: File, pin: CharArray) {
-        processCopy(candidate, pin, installCopy = true)
+    suspend fun restore(candidate: File, pin: CharArray, secret: CharArray = charArrayOf()) {
+        processCopy(candidate, pin, true, secret)
     }
 
-    suspend fun verify(candidate: File, pin: CharArray) = processCopy(candidate, pin, installCopy = false)
+    suspend fun verify(candidate: File, pin: CharArray, secret: CharArray = charArrayOf()) =
+        processCopy(candidate, pin, false, secret)
 
     private fun atomicReplace(source: File, destination: File) {
         java.nio.file.Files.move(source.toPath(), destination.toPath(),
@@ -273,21 +288,24 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
     }
 
     // The input is always a disposable file, never the source selected by the user.
-    private suspend fun processCopy(candidate: File, pin: CharArray, installCopy: Boolean): Int = withContext(Dispatchers.IO) {
+    private suspend fun processCopy(candidate: File, pin: CharArray, installCopy: Boolean, secret: CharArray): Int =
+        try { checkCopy(candidate, pin, installCopy, secret) }
+        finally { pin.fill('\u0000'); secret.fill('\u0000'); candidate.delete() }
+
+    private suspend fun checkCopy(candidate: File, pin: CharArray, installCopy: Boolean, secret: CharArray): Int = withContext(Dispatchers.IO) {
         gate.withLock {
             val target = context.getDatabasePath("restore-check.db")
             var password: ByteArray? = null
             try {
-                require(candidate.length() in 4096L..(512L * 1024 * 1024))
-                val salt = salt(candidate)
-                val key = PinCrypto.derive(pin, salt)
-                val raw = try { PinCrypto.rawPassword(key, salt) } finally { key.fill(0) }
-                password = raw
                 context.deleteDatabase("restore-check.db")
                 target.parentFile?.mkdirs()
                 if (requireNotNull(target.parentFile).usableSpace < candidate.length())
                     throw android.system.ErrnoException("restore", android.system.OsConstants.ENOSPC)
-                candidate.copyTo(target, true)
+                BackupCrypto.unpack(candidate, target, secret)
+                val salt = salt(target)
+                val key = PinCrypto.derive(pin, salt)
+                val raw = try { PinCrypto.rawPassword(key, salt) } finally { key.fill(0) }
+                password = raw
                 val checked = open("restore-check.db", raw)
                 val count: Int
                 val settings: org.json.JSONObject?
@@ -344,8 +362,8 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
                     it is android.system.ErrnoException && it.errno == android.system.OsConstants.ENOSPC
                 }
                 if (full) throw IllegalStateException(tr("Недостаточно места для восстановления. Освободите место и повторите попытку.", "Free up space and try restoring again."), e)
-                throw IllegalStateException(tr("Не удалось открыть копию. Проверьте PIN, целостность файла и свободное место.", "Could not open backup. Check your PIN, file integrity and available space."), e)
-            } finally { password?.fill(0); pin.fill('\u0000'); context.deleteDatabase("restore-check.db"); candidate.delete() }
+                throw IllegalStateException(tr("Не удалось открыть копию. Проверьте PIN, пароль копии, целостность файла и свободное место.", "Could not open backup. Check your PIN, backup password, file integrity and available space."), e)
+            } finally { password?.fill(0); context.deleteDatabase("restore-check.db") }
         }
     }
 }

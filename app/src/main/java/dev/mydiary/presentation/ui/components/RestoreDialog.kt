@@ -17,11 +17,11 @@ import dev.mydiary.presentation.viewmodel.*
 import java.time.Instant
 
 @Composable fun RestoreDialog(state: AppState, dismiss: () -> Unit, reload: () -> Unit, legacy: () -> Unit,
-    checkCopy: (DriveBackup, String) -> Unit, restore: (DriveBackup, String) -> Unit) {
+    checkCopy: (DriveBackup, String, String) -> Unit, restore: (DriveBackup, String, String) -> Unit) {
     Browser(state, "Google Drive", state.backups, { it.id }, {
-        runCatching { dateLabel(Instant.parse(it.createdTime).toEpochMilli()) }.getOrDefault(it.name)
-    }, dismiss, reload, legacy) { item, pin, verify ->
-        if (verify) checkCopy(item, pin) else restore(item, pin)
+        runCatching { dateLabel(Instant.parse(it.createdTime).toEpochMilli()) }.getOrDefault(it.name) + " · ." + it.name.substringAfterLast('.')
+    }, dismiss, reload, legacy) { item, pin, verify, secret ->
+        if (verify) checkCopy(item, pin, secret) else restore(item, pin, secret)
     }
 }
 
@@ -32,8 +32,8 @@ import java.time.Instant
         LaunchedEffect(Unit) { dismiss() }
     } else if (configured) {
         LaunchedEffect(d) { vm.listCopies(d) }
-        Browser(state, d.title, state.items, { it.id }, { dateLabel(it.time) + " · " + it.digest.take(6) },
-            dismiss, { vm.listCopies(d) }) { item, pin, verify -> vm.useCopy(d, item, pin, verify) }
+        Browser(state, d.title, state.items, { it.id }, { dateLabel(it.time) + " · ." + it.name.substringAfterLast('.') + " · " + it.digest.take(6) },
+            dismiss, { vm.listCopies(d) }) { item, pin, verify, secret -> vm.useCopy(d, item, pin, verify, secret) }
     } else if (d == Destination.DAV) {
         var address by remember { mutableStateOf("") }
         var user by remember { mutableStateOf("") }
@@ -56,8 +56,9 @@ import java.time.Instant
 }
 
 @Composable private fun <T : Any> Browser(state: AppState, title: String, copies: List<T>, id: (T) -> String, label: (T) -> String,
-    dismiss: () -> Unit, reload: () -> Unit, legacy: (() -> Unit)? = null, use: (T, String, Boolean) -> Unit) {
+    dismiss: () -> Unit, reload: () -> Unit, legacy: (() -> Unit)? = null, use: (T, String, Boolean, String) -> Unit) {
     var selected by remember { mutableStateOf<T?>(null) }
+    var secret by remember(selected) { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
     val choice = selected
     fun back() {
@@ -81,11 +82,12 @@ import java.time.Instant
                     item { OutlinedTextField(pin, { v -> if (v.length <= 6 && v.all { it in '0'..'9' }) pin = v },
                         label = { Text(tr("PIN резервной копии", "Backup PIN")) }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)) }
-                    item { OutlinedButton({ use(choice, pin, true); pin = "" }, enabled = !state.busy && pin.length in 4..6) { Text(tr("Проверить без замены", "Verify only")) } }
+                    item { BackupPasswordField(secret, { secret = it }) }
+                    item { OutlinedButton({ use(choice, pin, true, secret); secret = ""; pin = "" }, enabled = !state.busy && pin.length in 4..6) { Text(tr("Проверить без замены", "Verify only")) } }
                 }
             }
         }, confirmButton = {
             if (choice == null) TextButton(reload, enabled = !state.busy) { Text(tr("Обновить", "Refresh")) }
-            else TextButton({ use(choice, pin, false); pin = "" }, enabled = !state.busy && pin.length in 4..6) { Text(tr("Заменить дневник", "Replace diary"), color = MaterialTheme.colorScheme.error) }
+            else TextButton({ use(choice, pin, false, secret); secret = ""; pin = "" }, enabled = !state.busy && pin.length in 4..6) { Text(tr("Заменить дневник", "Replace diary"), color = MaterialTheme.colorScheme.error) }
         }, dismissButton = { TextButton(::back, enabled = !state.busy) { Text(if (choice == null) tr("Закрыть", "Close") else tr("Назад", "Back")) } })
 }

@@ -26,8 +26,8 @@ android {
         create("fdroid") {
             dimension = "distribution"
             applicationIdSuffix = ".fdroid"
-            versionCode = 40
-            versionName = "2.7.5-beta3"
+            versionCode = 41
+            versionName = "2.8.0-beta1"
             buildConfigField("boolean", "HAS_DRIVE", "false")
         }
     }

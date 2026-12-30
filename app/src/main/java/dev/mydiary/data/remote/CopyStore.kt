@@ -24,7 +24,7 @@ enum class Destination(private val caption: () -> String) { CLOUD({ tr("Обла
 data class CopyItem(val name: String, val id: String, val time: Long, val owner: String, val digest: String)
 
 internal object CopyNames {
-    private val pattern = Regex("""Diary-(\d{13})-([a-f0-9]{12})-([a-f0-9]{64})\.db""")
+    private val pattern = Regex("""Diary-(\d{13})-([a-f0-9]{12})-([a-f0-9]{64})\.(?:db|mydiary)""")
     fun owner() = UUID.randomUUID().toString().replace("-", "").take(12)
     fun parse(name: String, id: String): CopyItem? {
         val (time, owner, hash) = pattern.matchEntire(name)?.destructured ?: return null
@@ -42,7 +42,7 @@ internal fun InputStream.transferChecked(output: OutputStream? = null): String {
         val n = read(buffer)
         if (n < 0) break
         size += n
-        require(size <= 512L * 1024 * 1024) { tr("Копия превышает 512 МБ", "Backup exceeds 512 MB") }
+        require(size <= dev.mydiary.data.local.BackupCrypto.MAX_BYTES) { tr("Копия превышает 512 МБ", "Backup exceeds 512 MB") }
         digest.update(buffer, 0, n)
         output?.write(buffer, 0, n)
     }

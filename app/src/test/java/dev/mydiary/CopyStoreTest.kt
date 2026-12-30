@@ -8,6 +8,7 @@ class CopyStoreTest {
     @Test fun retentionIsScopedAndDeduplicated() {
         val owner = CopyNames.owner()
         val files = (0..5).map { requireNotNull(CopyNames.parse("Diary-170000000000$it-$owner-${"f".repeat(64)}.db", "$it")) }
+        assertNotNull(CopyNames.parse(files.first().name.removeSuffix(".db") + ".mydiary", "new"))
         val foreign = files.first().copy(owner = "000000000000", id = "other")
         assertEquals(files.take(3).reversed(), CopyNames.expired(files + foreign + files.last(), owner, 3))
         assertNull(CopyNames.parse("../" + files.first().name, "bad"))

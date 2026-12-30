@@ -109,6 +109,7 @@ import dev.mydiary.presentation.ui.components.dateLabel
                     SettingsPage.REMINDERS -> SettingsCard(tr("Ежедневное напоминание", "Daily reminder")) { ReminderSettings() }
                     SettingsPage.SYNC -> SyncControls(state, app) { browse(Destination.DAV) }
                     SettingsPage.BACKUP -> {
+                        BackupProtection(state.protectedBackups, state.busy, app::configureBackups)
                         val activity = androidx.activity.compose.LocalActivity.current
                         val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
                         SettingsCard(tr("Облако через Android", "Cloud sharing via Android")) {
@@ -125,11 +126,11 @@ import dev.mydiary.presentation.ui.components.dateLabel
                                 Spacer(Modifier.width(8.dp))
                                 Text(tr("Отправить в облако", "Share to cloud"))
                             }
-                            Text(tr("Передаётся зашифрованный файл всех дневников с вложениями. Для восстановления нужен PIN на момент создания копии. Для восстановления выберите «Восстановить из файла».", "The encrypted file contains all diaries and attachments. Select Restore from file and use the PIN from the time of backup."),
+                            Text(tr("Передаётся зашифрованный файл всех дневников с вложениями. Выберите «Восстановить из файла» и введите PIN на момент создания копии. Для .mydiary понадобится и пароль.", "The encrypted file contains all diaries and attachments. Select Restore from file and use the original PIN plus the backup password for .mydiary."),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         SettingsCard(tr("Копия в файле", "File backup")) {
-                            Text(tr("Выберите облако или память телефона в системном меню «Файлы». Копию можно проверить по PIN без замены записей.", "Choose cloud or device storage in Files. Verify a backup with your PIN before restoring."))
+                            Text(tr("Выберите облако или память телефона в системном меню «Файлы». Копию можно проверить без замены записей.", "Choose cloud or device storage in Files. Verify a backup before restoring."))
                             Button(onClick = { export(ExportFormat.BACKUP) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text(tr("Сохранить зашифрованную копию", "Save encrypted backup")) }
                             OutlinedButton(onClick = localRestore, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text(tr("Восстановить из файла", "Restore from file")) }
                         }
@@ -168,7 +169,7 @@ import dev.mydiary.presentation.ui.components.dateLabel
                         }
                         if (BuildConfig.HAS_DRIVE) SettingsCard(tr("Google Drive · прямое подключение", "Google Drive · direct connection")) {
                             Text(tr("Требует разрешения Google. Если вход заблокирован, выберите «Отправить в облако» в начале страницы.", "Requires Google authorization. If blocked, use Share to cloud above."), style = MaterialTheme.typography.bodyMedium)
-                            Text(tr("Зашифрованная копия базы сохраняется в закрытой папке приложения в Google Drive. Для восстановления нужен PIN этой копии.", "The encrypted backup goes into a private Google Drive folder. Keep the PIN used when you made it."), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(tr("Зашифрованная копия базы сохраняется в закрытой папке приложения в Google Drive. Сохраните PIN и, для .mydiary, пароль копии.", "The encrypted backup goes into a private Google Drive folder. Keep the original PIN and, for .mydiary, the backup password."), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(if (state.lastBackup == 0L) tr("Последняя копия: ещё не создана", "Last backup: none yet") else tr("Последняя копия: ${dateLabel(state.lastBackup)}", "Last backup: ${dateLabel(state.lastBackup)}"), style = MaterialTheme.typography.labelLarge)
                             state.backupError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                             var diagnostics by remember { mutableStateOf(false) }
