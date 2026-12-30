@@ -1,20 +1,47 @@
-# My diary
+<p align="center"><img src="fastlane/metadata/android/en-US/images/icon.png" width="96" alt="My diary"></p>
+<h1 align="center">My diary</h1>
+<p align="center">A private journal for Android. Write offline, mark a mood and revisit a day on the calendar.</p>
+<p align="center"><a href="https://github.com/Ivein/My-diary/releases/download/v2.7.5-beta3/My-diary-2.7.5-beta3-fdroid.apk"><strong>Download APK</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Ivein/My-diary/releases/tag/v2.7.5-beta3">Release notes</a> &nbsp; · &nbsp; <a href="README.ru.md">По-русски</a></p>
+<p align="center"><sub>Android 8.0+ &nbsp; · &nbsp; 2.7.5-beta3 &nbsp; · &nbsp; 42 MiB &nbsp; · &nbsp; Apache-2.0</sub></p>
 
-An offline personal journal for Android 8.0 and later. Write entries, attach photos,
-choose a mood, decorate pages and search by tag. The interface supports English and
-Russian. On Android 13 or later you can select the language in Android's app settings.
+<p align="center">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="31%" alt="Daytime journal with mood icons and tags">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="31%" alt="Calendar of daily moods">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="31%" alt="Reading an entry at night">
+</p>
 
-## Backups and privacy
+<details>
+<summary>More screenshots</summary>
 
-Entries live in a local SQLCipher database. Keep your PIN safe. To restore a backup
-you need the PIN that was active when it was created. A new PIN does not change older
-copies. Test restoration on a separate device before deleting any data. Exported PDF
-and Markdown files can contain readable private information.
+<p align="center">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="31%" alt="Morning by the lake">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5.png" width="31%" alt="Writing habits and moods">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/6.png" width="31%" alt="Nighttime journal">
+</p>
 
-The fdroid flavor (dev.mydiary.fdroid) supports files and WebDAV without Google Play
-services. The separate play flavor (dev.mydiary) includes Google Drive integration.
-The two packages have separate storage. Use an encrypted file to transfer data.
-This repository is a beta and does not imply inclusion in any app store.
+</details>
+
+## A day in your diary
+
+- **Write** a quick note or a longer story. Add photos, place stickers on the page and choose a mood.
+- **Find a memory** by searching the text, tapping a tag or choosing a date. Explore your writing habits in Statistics.
+- **Bring your entries along** with the import wizard for TXT and PDF exports. Review the preview before importing.
+
+## Install or update
+
+1. [Download the signed APK](https://github.com/Ivein/My-diary/releases/download/v2.7.5-beta3/My-diary-2.7.5-beta3-fdroid.apk) on your Android device. The source archives are for developers.
+2. Open the file and select **Install** or **Update**. If Android asks, allow installation from the app that opened the file. You can turn this permission off afterwards.
+3. On first launch, create a PIN or restore an encrypted backup. English and Russian follow your device language. Android 13 and later also offer a per-app language setting.
+
+Before updating, save an encrypted backup. If Android reports a signature conflict, keep the existing app installed until you have verified your backup on another device.
+
+## Privacy and backups
+
+No account or Google Play services are required. Entries are stored locally in a SQLCipher database. Save an encrypted backup to a file or your own WebDAV server. **Keep the PIN used when the backup was made.** Changing your PIN does not change older backups. PDF and Markdown exports can contain readable private information.
+
+This developer-signed beta uses the `fdroid` flavor (`dev.mydiary.fdroid`). It is distributed through GitHub Releases and is not listed in the main F-Droid catalog. The separate `play` flavor uses a different package and storage. You can transfer data with an encrypted backup.
+
+[Verify the download](https://github.com/Ivein/My-diary/releases/download/v2.7.5-beta3/My-diary-2.7.5-beta3-fdroid.apk.sha256) · [Report a bug](https://github.com/Ivein/My-diary/issues) · [License](LICENSE)
 
 ## Build on Linux x86_64
 
@@ -37,13 +64,13 @@ disposable emulator. Tests create and replace diary data.
 ## Distribution
 
 See [LICENSE](LICENSE) (Apache-2.0), [NOTICE](NOTICE), and the
-[artwork inventory](ARTWORK.md) for exceptions and outstanding checks.
-Store listings are in fastlane/metadata/android. 
+[artwork inventory](ARTWORK.md) for exceptions.
+Store listings are in fastlane/metadata/android.
 ### F-Droid packaging
 
 Run `python3 tools/check_artwork.py` to verify the new vector resources.
 The template in packaging/dev.mydiary.fdroid.yml.in is a draft for fdroiddata.
-Once a public release tag exists, replace @REPOSITORY@ with the GitHub owner/repo
+For each release, replace @REPOSITORY@ with the GitHub owner/repo
 and @COMMIT@ with the full commit ID of the tag. Save the result under
 metadata/dev.mydiary.fdroid.yml in fdroiddata. Check it with fdroid lint and
 fdroid build --test dev.mydiary.fdroid before proposing inclusion.
