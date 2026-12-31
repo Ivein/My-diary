@@ -225,9 +225,10 @@ fun ListScreen(vm: EntriesViewModel, section: (String) -> Unit, library: () -> U
                             }
                         }
                         groups.forEach { (year, pages) ->
-                            if (tab != DiaryTab.FEED || filtered || searchOpen || memories.entries.isNotEmpty() || year != groups.keys.first())
-                            item(key = "year-$year") {
-                                YearHeading(year, Modifier.padding(start = 22.dp, top = 6.dp, bottom = 8.dp))
+                            if (tab != DiaryTab.FEED || filtered || searchOpen || memories.entries.isNotEmpty() || year != groups.keys.first()) {
+                                item(key = "year-$year") {
+                                    YearHeading(year, Modifier.padding(start = 22.dp, top = 6.dp, bottom = 8.dp))
+                                }
                             }
                             items(pages, key = { it.id }) { entry ->
                                 DiaryCard(entry, { open(entry) }, vm, mode, actions = true, shortcuts = { quickPage = entry })

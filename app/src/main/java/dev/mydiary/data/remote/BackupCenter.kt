@@ -29,7 +29,7 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 interface BackupDependencies { fun center(): BackupCenter }
 
-data class CopyStatus(val configured: Boolean, val automatic: Boolean, val last: Long, val error: String?, val keep: Int, val folder: String? = null)
+data class CopyStatus(val configured: Boolean, val automatic: Boolean, val last: Long, val error: String?, val keep: Int, val folder: String? = null, val cleanupPending: Boolean = false)
 
 @Singleton
 class BackupCenter @Inject constructor(
@@ -44,7 +44,7 @@ class BackupCenter @Inject constructor(
         prefs.getString("owner", null) ?: CopyNames.owner().also { prefs.edit().putString("owner", it).apply() }
     }
     fun status(d: Destination) = CopyStatus(prefs.contains(d.name), prefs.getBoolean("auto$d", false),
-        prefs.getLong("last$d", 0), prefs.getString("error$d", null), prefs.getInt("keep$d", 7), prefs.getString("label$d", null))
+        prefs.getLong("last$d", 0), prefs.getString("error$d", null), prefs.getInt("keep$d", 7), prefs.getString("label$d", null), prefs.contains("cleanup$d"))
 
     private fun store(d: Destination): CopyStore {
         val value = checkNotNull(prefs.getString(d.name, null)) { tr("Сначала настройте папку", "Set up a folder first") }
@@ -55,7 +55,7 @@ class BackupCenter @Inject constructor(
     }
 
     private fun configured(d: Destination, value: String?, label: String? = null) {
-        prefs.edit().putString(d.name, value).putString("label$d", label).remove("error$d").remove("last$d").remove("auto$d").apply()
+        prefs.edit().putString(d.name, value).putString("label$d", label).remove("error$d").remove("last$d").remove("cleanup$d").remove("auto$d").apply()
         WorkManager.getInstance(context).cancelUniqueWork("daily-$d")
     }
 
@@ -193,6 +193,29 @@ class BackupCenter @Inject constructor(
         }
     }
 
+    private suspend fun prune(d: Destination, store: CopyStore, listing: List<CopyItem>,
+                              owner: String, before: Long) {
+        for (item in CopyNames.expired(listing, owner, status(d).keep, protectedCopies(d))) {
+            currentCoroutineContext().ensureActive()
+            if (item.time < before && item.time != prefs.getLong("protectBefore$d", 0L) &&
+                item.name !in protectedCopies(d)) store.remove(item)
+        }
+        prefs.edit().remove("cleanup$d").apply()
+    }
+
+    suspend fun retryCleanup(d: Destination) = operation(d) { store ->
+        val before = prefs.getLong("cleanup$d", 0L)
+        if (before == 0L) return@operation
+        val source = if (d == Destination.CLOUD) checkNotNull(prefs.getString("cloudOwner", null)) else owner
+        val listing = store.list()
+        val verified = checkNotNull(listing.singleOrNull { it.time == before && it.owner == source }) {
+            tr("Последняя копия недоступна. Очистка остановлена.", "Latest backup unavailable. Cleanup stopped.")
+        }
+        store.read(verified)
+        prune(d, store, listing, source, before)
+        prefs.edit().remove("error$d").apply()
+    }
+
     suspend fun backup(d: Destination, scheduled: Boolean = false) = operation(d) { store ->
         if (scheduled && !status(d).automatic) return@operation
         val owner = if (d == Destination.CLOUD) {
@@ -216,12 +239,19 @@ class BackupCenter @Inject constructor(
                     listing.firstOrNull { it.owner == owner && it.time == protectBefore }?.let { pin(d, it.name) }
                 }
                 check(prefs.edit().remove("protectBefore$d").putLong("last$d", now).remove("error$d").commit())
-                // Never prune another installation's backups or the freshly verified file.
-                CopyNames.expired(listing, owner, status(d).keep, protectedCopies(d)).filter { it.time < now }.forEach {
-                    currentCoroutineContext().ensureActive()
-                    store.remove(it)
+                // The write and verification succeeded. Retention has a separate outcome.
+                prefs.edit().putLong("cleanup$d", now).apply()
+                var pending = true
+                try {
+                    prune(d, store, listing, owner, now)
+                    pending = false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Keep the verified timestamp for retry without another upload.
+                } finally {
+                    session.history.add(action, place, file.length(), file.extension == "mydiary", cleanupPending = pending)
                 }
-                session.history.add(action, place, file.length(), file.extension == "mydiary")
             } finally { file.delete() }
         }
     }

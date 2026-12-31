@@ -50,6 +50,7 @@ class AppViewModel @Inject constructor(
     private val _state = MutableStateFlow(AppState())
     val state = _state.asStateFlow()
     val backupHistory = local.history.recent
+    val lastSave = local.history.lastSave
     fun clearBackupHistory() = local.history.clear()
     val pinTiming = session.pinTiming
     private val locking = MutableStateFlow(false)
@@ -249,7 +250,7 @@ class AppViewModel @Inject constructor(
         _state.update { it.copy(preview = null, imported = count) }
         preview.close()
     }
-    fun exportFile(uri: Uri, format: ExportFormat) {
+    fun exportFile(uri: Uri, format: ExportFormat, onSaved: () -> Unit = {}) {
         if (state.value.export != null || state.value.busy) return
         _state.update { it.copy(export = ExportProgress(format), message = null) }
         viewModelScope.launch {
@@ -258,6 +259,7 @@ class AppViewModel @Inject constructor(
                     files.export(uri, format) { done, total ->
                         _state.update { it.copy(export = ExportProgress(format, done, total)) }
                     }
+                    onSaved()
                     message(tr("Файл сохранён · ${format.label}", "File saved · ${format.label}"))
                 }
                 if (format == ExportFormat.BACKUP) monitored { write() } else write()
@@ -292,7 +294,15 @@ class AppViewModel @Inject constructor(
     fun disconnect(d: Destination) = task { center.disconnect(d) }
     fun schedule(d: Destination, value: Boolean) { center.automatic(d, value); refresh() }
     fun keep(d: Destination, count: Int) { center.keep(d, count); refresh() }
-    fun copyNow(d: Destination) = backupTask { center.backup(d); message(tr("Копия сохранена. Контрольная сумма совпала", "Backup saved. Checksum matches")) }
+    fun copyNow(d: Destination) = backupTask {
+        center.backup(d)
+        message(if (center.status(d).cleanupPending) tr("Копия проверена. Старые файлы удалить не удалось.", "Backup verified. Could not remove older files.")
+            else tr("Копия сохранена. Контрольная сумма совпала", "Backup saved. Checksum matches"))
+    }
+    fun retryCleanup(d: Destination) = backupTask {
+        center.retryCleanup(d)
+        message(tr("Очистка завершена", "Cleanup complete"))
+    }
     private fun updatePins(d: Destination) {
         _state.update { it.copy(protectedNames = center.protectedCopies(d), lastVerified = center.verifiedName(d)) }
     }
@@ -312,7 +322,11 @@ class AppViewModel @Inject constructor(
     fun checkDrive(item: DriveBackup, pin: String, secret: String) = backupTask {
         verified(local.verify(requireNotNull(drive).download(item), pin.toCharArray(), secret.toCharArray()))
     }
-    fun checkFile(uri: Uri, pin: String, secret: String) = backupTask { verified(files.restore(uri, pin.toCharArray(), true, secret.toCharArray())) }
+    fun checkFile(uri: Uri, pin: String, secret: String, onChecked: (Int) -> Unit = {}) = backupTask {
+        val count = files.restore(uri, pin.toCharArray(), true, secret.toCharArray())
+        verified(count)
+        onChecked(count)
+    }
     fun useCopy(d: Destination, item: CopyItem, pin: String, verify: Boolean, secret: String) = restoreTask { confirm ->
         val count = center.useCopy(d, item, pin.toCharArray(), secret.toCharArray(), verify, confirm)
         updatePins(d)

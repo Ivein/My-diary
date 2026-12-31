@@ -10,8 +10,8 @@ RepoType: git
 Repo: https://github.com/@REPOSITORY@.git
 
 Builds:
-  - versionName: 2.7.5-beta3
-    versionCode: 40
+  - versionName: 2.8.0-beta4
+    versionCode: 45
     commit: @COMMIT@
     subdir: app
     sudo:
@@ -29,5 +29,5 @@ Builds:
 
 AutoUpdateMode: None
 UpdateCheckMode: None
-CurrentVersion: 2.7.5-beta3
-CurrentVersionCode: 40
+CurrentVersion: 2.8.0-beta4
+CurrentVersionCode: 45

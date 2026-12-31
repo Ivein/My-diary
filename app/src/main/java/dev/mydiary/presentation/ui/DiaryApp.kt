@@ -80,6 +80,10 @@ import java.util.UUID
     var format by rememberSaveable { mutableStateOf(ExportFormat.BACKUP) }
     var destination by rememberSaveable { mutableStateOf<String?>(null) }
     var source by rememberSaveable { mutableStateOf<String?>(null) }
+    var transferGuide by rememberSaveable { mutableStateOf(false) }
+    var transferSave by rememberSaveable { mutableStateOf(false) }
+    var outgoing by rememberSaveable { mutableStateOf(false) }
+    var verifiedCount by remember { mutableStateOf<Int?>(null) }
     var backupSecret by remember(source, unlocked) { mutableStateOf("") }
     var backupPin by remember { mutableStateOf("") }
     // The picker can stop the activity and remove NavHost while the diary is locked.
@@ -94,20 +98,37 @@ import java.util.UUID
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
         destination = it?.toString()
+        if (it == null) transferSave = false
     }
     // Separate contracts keep the correct MIME type even when launched before recomposition.
     val createPdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { destination = it?.toString() }
     val createMarkdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { destination = it?.toString() }
     val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         vm.message(null)
+        outgoing = false
+        verifiedCount = null
         source = it?.toString()
+    }
+    fun saveBackup(prefix: String, transfer: Boolean = false) {
+        transferSave = transfer
+        format = ExportFormat.BACKUP
+        val extension = if (state.protectedBackups) "mydiary" else "db"
+        createDocument.launch("$prefix-${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.$extension")
     }
     val localRestore = { openDocument.launch(arrayOf("*/*")) }
     LaunchedEffect(destination, unlocked, state.busy) {
         val uri = destination
         if (uri != null && unlocked && !state.busy) {
             destination = null
-            vm.exportFile(Uri.parse(uri), format)
+            val moving = transferSave && format == ExportFormat.BACKUP
+            transferSave = false
+            vm.exportFile(Uri.parse(uri), format) {
+                if (moving) {
+                    verifiedCount = null
+                    outgoing = true
+                    source = uri
+                }
+            }
         }
     }
     val snackbar = remember { SnackbarHostState() }
@@ -136,7 +157,7 @@ import java.util.UUID
                 if (state.busy) LaunchedEffect(entriesModel) {
                     entriesModel.feed.collect { }
                 }
-                PinScreen(pendingImport = state.transfer != null, pattern = state.pattern, delaySeconds = state.delaySeconds, attempts = state.attempts,
+                PinScreen(transferPhone = { transferGuide = true }, pendingImport = state.transfer != null, pattern = state.pattern, delaySeconds = state.delaySeconds, attempts = state.attempts,
                     patternLogin = vm::patternLogin, dav = { vm.message(null); remote = Destination.DAV }, setup = vm.setup, biometric = state.biometric, busy = state.busy, error = state.message ?: if (source != null && vm.setup)
                         tr("Сначала откройте текущий дневник, чтобы продолжить восстановление.",
                             "Unlock your current diary to continue restoring.") else null,
@@ -220,7 +241,7 @@ import java.util.UUID
                             SettingsScreen(state, vm, { folderTarget = it; folder.launch(null) }, { vm.message(null); remote = it }, timing, entries = entriesModel, back = { nav.popBackStack() }, biometric = { if (it) biometric(true) else vm.disableBiometric() },
                                 automatic = { if (it) driveAction("automatic") else vm.automatic(false) }, signIn = { driveAction("connect") }, backup = { driveAction("backup") },
                                 restore = { showRestore = true; driveAction("restore") }, import = { vm.resetImport(); nav.navigate("import") },
-                                localRestore = localRestore, export = { selected ->
+                                transferPhone = { transferGuide = true }, localRestore = localRestore, export = { selected ->
                                     format = selected
                                     val picker = when (selected) {
                                         ExportFormat.BACKUP -> createDocument
@@ -238,6 +259,12 @@ import java.util.UUID
             }
             LaunchedEffect(unlocked) { if (!unlocked) backupPin = "" }
             if (!vm.setup || unlocked) remote?.let { d -> CopiesDialog(vm, state, d) { remote = null; vm.message(null) } }
+            if (transferGuide && (unlocked || !vm.setup)) {
+                dev.mydiary.presentation.ui.components.PhoneTransfer(unlocked, !state.lostKey,
+                    dismiss = { transferGuide = false },
+                    send = { transferGuide = false; saveBackup("MyDiary-transfer", true) },
+                    receive = { transferGuide = false; localRestore() })
+            }
             val selectedSource = source
             if (selectedSource != null && (!vm.setup || unlocked)) {
                 val info by produceState<Result<BackupHeader>?>(null, selectedSource) {
@@ -249,7 +276,11 @@ import java.util.UUID
                 val ready = !state.busy && header != null && backupPin.length in 4..6 &&
                     (!header.enhanced || backupSecret.isNotEmpty())
                 AlertDialog(onDismissRequest = { if (!state.busy) { source = null; backupPin = "" } },
-                    title = { Text(tr("Проверка и восстановление", "Verify and restore")) }, text = {
+                    title = { Text(when {
+                        outgoing && verifiedCount != null -> tr("3 из 3 · Передача", "3 of 3 · Transfer")
+                        outgoing -> tr("2 из 3 · Проверка файла", "2 of 3 · Verify file")
+                        else -> tr("Проверка и восстановление", "Verify and restore")
+                    }) }, text = {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
                             if (header == null) {
                                 if (info == null) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -264,27 +295,58 @@ import java.util.UUID
                                 (header.bytes?.let { " · %.2f ".format(it / 1048576.0) + tr("МиБ", "MiB") } ?: ""),
                                 style = MaterialTheme.typography.bodyMedium)
                             Spacer(Modifier.height(12.dp))
-                            Text(tr("Введите PIN, который действовал при создании копии.", "Enter the PIN used when the backup was created."))
-                            if (vm.setup) Text(tr("Текущие записи будут заменены. Автокопирование отключится.", "This replaces current entries and turns off automatic backups."))
-                            OutlinedTextField(backupPin, { if (it.length <= 6 && it.all { c -> c in '0'..'9' }) backupPin = it },
-                                label = { Text(tr("PIN резервной копии", "Backup PIN")) }, singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                visualTransformation = PasswordVisualTransformation())
-                            if (header.enhanced) dev.mydiary.presentation.ui.components.BackupPasswordField(backupSecret, { backupSecret = it }, tr("Пароль копии", "Backup password"))
-                            TextButton(enabled = ready, onClick = {
-                                vm.checkFile(Uri.parse(selectedSource), backupPin, backupSecret); backupSecret = ""; backupPin = ""
-                            }) { Text(tr("Проверить без замены", "Verify only")) }
+                            if (!outgoing || verifiedCount == null) {
+                                Text(tr("Введите PIN, который действовал при создании копии.", "Enter the PIN used when the backup was created."))
+                                if (vm.setup && !outgoing) Text(tr("Текущие записи будут заменены. Автокопирование отключится.", "This replaces current entries and turns off automatic backups."))
+                                OutlinedTextField(backupPin, { if (it.length <= 6 && it.all { c -> c in '0'..'9' }) backupPin = it },
+                                    label = { Text(tr("PIN резервной копии", "Backup PIN")) }, singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                    visualTransformation = PasswordVisualTransformation())
+                                if (header.enhanced) dev.mydiary.presentation.ui.components.BackupPasswordField(backupSecret, { backupSecret = it }, tr("Пароль копии", "Backup password"))
+                                TextButton(enabled = ready, onClick = {
+                                    vm.checkFile(Uri.parse(selectedSource), backupPin, backupSecret) { count ->
+                                        if (outgoing && source == selectedSource) verifiedCount = count
+                                    }; backupSecret = ""; backupPin = ""
+                                }) { Text(tr("Проверить без замены", "Verify only")) }
+                            }
+                            if (outgoing && verifiedCount != null) {
+                                Text(tr("Проверено записей — $verifiedCount. Передайте этот файл на новый телефон и откройте «Восстановить из копии». Сверьте записи и фото до удаления старого дневника.",
+                                    "Verified entries: $verifiedCount. Send this file to the new phone and choose Restore from backup. Check entries and photos before deleting the old diary."))
+                                Button(enabled = !state.busy, onClick = {
+                                    val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                        type = "application/octet-stream"
+                                        putExtra(android.content.Intent.EXTRA_STREAM, Uri.parse(selectedSource))
+                                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    try {
+                                        context.startActivity(android.content.Intent.createChooser(share, null)
+                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    } catch (_: RuntimeException) {
+                                        vm.message(tr("Передайте сохранённый файл через приложение «Файлы».", "Send the saved file using Files."))
+                                    }
+                                }) { Text(tr("Передать файл", "Send file")) }
+                            }
                             state.message?.let { Text(it) }
                         }
                     }, confirmButton = {
-                        TextButton(enabled = ready, onClick = {
+                        if (!outgoing) TextButton(enabled = ready, onClick = {
                             vm.restoreFile(Uri.parse(selectedSource), backupPin, backupSecret); backupSecret = ""; backupPin = ""
                         }) { Text(tr("К восстановлению", "Review and restore")) }
-                    }, dismissButton = { TextButton(enabled = !state.busy, onClick = { source = null; backupPin = "" }) { Text(tr("Отмена", "Cancel")) } })
+                    }, dismissButton = { TextButton(enabled = !state.busy, onClick = { source = null; backupPin = "" }) { Text(if (outgoing && verifiedCount != null) tr("Готово", "Done") else tr("Отмена", "Cancel")) } })
             }
             if (showRestore && (!vm.setup || unlocked)) RestoreDialog(state, detect = vm::enhanced, legacy = { driveAction("legacy") }, checkCopy = vm::checkDrive, dismiss = { showRestore = false }, reload = { driveAction("restore") }, restore = vm::restore)
             val review = state.review
-            if (review != null && (unlocked || !vm.setup)) RestoreReview(review, vm::decideRestore)
+            if (review != null && (unlocked || !vm.setup)) RestoreReview(review, vm::decideRestore,
+                if (!unlocked || state.lostKey) null else ({
+                    // Release the restore gate first. The export effect waits for idle and a live session.
+                    vm.decideRestore(false)
+                    source = null
+                    remote = null
+                    showRestore = false
+                    backupPin = ""
+                    backupSecret = ""
+                    saveBackup("MyDiary-before-restore")
+                }))
             else if (((state.busy || state.export != null || state.transfer != null) && unlocked && !showRestore) || (state.step != null && (unlocked || !vm.setup))) Dialog(onDismissRequest = {}) {
                 val export = state.export
                 val transfer = state.transfer

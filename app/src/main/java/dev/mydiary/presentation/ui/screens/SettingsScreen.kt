@@ -32,7 +32,7 @@ import dev.mydiary.presentation.ui.components.dateLabel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun SettingsScreen(state: AppState, app: AppViewModel, folder: (Destination) -> Unit, browse: (Destination) -> Unit, timing: PinTiming?, entries: EntriesViewModel, back: () -> Unit, biometric: (Boolean) -> Unit,
-    automatic: (Boolean) -> Unit, signIn: () -> Unit, backup: () -> Unit, restore: () -> Unit, import: () -> Unit, logout: () -> Unit, export: (ExportFormat) -> Unit, localRestore: () -> Unit) {
+    automatic: (Boolean) -> Unit, signIn: () -> Unit, backup: () -> Unit, restore: () -> Unit, import: () -> Unit, logout: () -> Unit, export: (ExportFormat) -> Unit, transferPhone: () -> Unit, localRestore: () -> Unit) {
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     val menuScroll = rememberScrollState()
     fun goBack() {
@@ -46,7 +46,7 @@ import dev.mydiary.presentation.ui.components.dateLabel
         SectionSwitch(page, { if (it == null) 0 else 1 }) { visible ->
             val bounds = Modifier.fillMaxSize().padding(padding)
             if (visible == SettingsPage.BACKUP) {
-                BackupHub(bounds, state, app, { export(ExportFormat.BACKUP) }, localRestore, folder, browse,
+                BackupHub(bounds, state, app, transferPhone, { export(ExportFormat.BACKUP) }, localRestore, folder, browse,
                     automatic, signIn, backup, restore)
                 return@SectionSwitch
             }

@@ -40,9 +40,10 @@ private fun BackupEvent.details() = listOfNotNull(place.label(),
 
 @Composable
 internal fun BackupHub(bounds: Modifier, state: AppState, app: AppViewModel,
-    save: () -> Unit, localRestore: () -> Unit, folder: (Destination) -> Unit, browse: (Destination) -> Unit,
+    transferPhone: () -> Unit, save: () -> Unit, localRestore: () -> Unit, folder: (Destination) -> Unit, browse: (Destination) -> Unit,
     automatic: (Boolean) -> Unit, signIn: () -> Unit, backup: () -> Unit, restore: () -> Unit) {
     val events by app.backupHistory.collectAsStateWithLifecycle()
+    val lastSave by app.lastSave.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var clear by remember { mutableStateOf(false) }
     val activity = androidx.activity.compose.LocalActivity.current
@@ -59,13 +60,20 @@ internal fun BackupHub(bounds: Modifier, state: AppState, app: AppViewModel,
                 when (tab) {
                     0 -> {
                         item {
-                            BackupSummary(state, events, save, localRestore, { tab = 2 }) {
+                            BackupSummary(state, lastSave, save, localRestore, { tab = 2 }) {
                                 app.shareBackup { intent ->
                                     if (activity != null && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
                                         try { activity.startActivity(android.content.Intent.createChooser(intent, tr("Куда сохранить копию", "Save backup to"))) }
                                         catch (_: android.content.ActivityNotFoundException) { app.message(tr("Выберите «Сохранить зашифрованную копию»", "Choose Save encrypted backup")) }
                                     }
                                 }
+                            }
+                        }
+                        item {
+                            OutlinedButton(transferPhone, Modifier.fillMaxWidth(), enabled = !state.busy && state.export == null) {
+                                Icon(Icons.Rounded.PhoneAndroid, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(tr("Перенос на другой телефон", "Move to another phone"))
                             }
                         }
                         item { Text(tr("Папки и расписание", "Folders and schedule"), style = MaterialTheme.typography.titleMedium) }
@@ -94,16 +102,15 @@ internal fun BackupHub(bounds: Modifier, state: AppState, app: AppViewModel,
     }
     if (clear) AlertDialog(onDismissRequest = { clear = false },
         title = { Text(tr("Очистить историю?", "Clear history?")) },
-        text = { Text(tr("Файлы копий и закрепления сохранятся.", "Backup files and pins will be kept.")) },
+        text = { Text(tr("Файлы, закрепления и отметка о последнем сохранении останутся.", "Backup files, pins and the last save details will be kept.")) },
         confirmButton = { TextButton({ app.clearBackupHistory(); clear = false }) { Text(tr("Очистить", "Clear")) } },
         dismissButton = { TextButton({ clear = false }) { Text(tr("Отмена", "Cancel")) } })
 }
 
 @Composable
-private fun BackupSummary(state: AppState, events: List<BackupEvent>, save: () -> Unit,
+private fun BackupSummary(state: AppState, saved: BackupEvent?, save: () -> Unit,
                           restore: () -> Unit, protection: () -> Unit, share: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val saved = events.firstOrNull { it.saved }
     val latest = maxOf(saved?.time ?: 0L, state.lastBackup, state.stores.values.maxOfOrNull { it.last } ?: 0L)
     val enabled = !state.busy && !state.lostKey && state.export == null
     Card(shape = MaterialTheme.shapes.extraLarge, colors = CardDefaults.cardColors(containerColor = colors.primaryContainer)) {
@@ -111,7 +118,7 @@ private fun BackupSummary(state: AppState, events: List<BackupEvent>, save: () -
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Backup, null, Modifier.size(24.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(tr("Последняя копия", "Last backup"), style = MaterialTheme.typography.labelLarge)
+                Text(tr("Последнее сохранение", "Last save"), style = MaterialTheme.typography.labelLarge)
             }
             Text(if (latest == 0L) tr("Нет сведений о копиях", "No backup recorded") else stamp(latest),
                 style = MaterialTheme.typography.titleLarge)
@@ -164,6 +171,7 @@ private fun HistoryRow(event: BackupEvent) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Text(stamp(event.time), style = MaterialTheme.typography.bodyMedium)
                 Text(event.details(), style = MaterialTheme.typography.bodySmall)
+                if (event.cleanupPending) Text(tr("Копия проверена. Очистка не завершилась.", "Backup verified. Cleanup did not finish."))
                 event.failure?.let { Text(it.hint(), color = MaterialTheme.colorScheme.error) }
                 if (event.action == BackupAction.SHARE && event.failure == null)
                     Text(tr("Загрузка не подтверждена", "Upload not confirmed"), style = MaterialTheme.typography.bodySmall)
@@ -185,7 +193,7 @@ private fun DestinationCard(d: Destination, status: CopyStatus, state: AppState,
             headlineContent = { Text(d.title) },
             supportingContent = {
                 Text(when {
-                    status.error != null -> tr("Требуется внимание", "Needs attention")
+                    status.cleanupPending || status.error != null -> tr("Требуется внимание", "Needs attention")
                     !status.configured -> tr("Подключить", "Connect")
                     status.automatic -> tr("Ежедневно", "Daily")
                     else -> tr("Вручную", "Manual")
@@ -195,6 +203,12 @@ private fun DestinationCard(d: Destination, status: CopyStatus, state: AppState,
                 if (expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand")) })
         if (expanded) Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (status.cleanupPending) {
+                Text(tr("Копия сохранена. Старые файлы удалить не удалось.", "Backup saved. Could not remove older files."))
+                OutlinedButton({ app.retryCleanup(d) }, enabled = !state.busy) {
+                    Text(tr("Повторить очистку", "Retry cleanup"))
+                }
+            }
             status.folder?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
             Text(if (local) tr("Выберите папку для зашифрованных копий. Для защиты от потери телефона храните копию и вне устройства.", "Choose a folder for encrypted backups. Keep a copy off your phone in case you lose it.")
                 else if (cloud) tr("Выберите папку облачного приложения с постоянным доступом. Если сервис не показан, используйте «Отправить в облако» или WebDAV. Автокопирование идёт в сети без тарификации.", "Choose a cloud folder with persistent access. If unavailable, use Share to cloud or WebDAV. Automatic backups use unmetered networks.")

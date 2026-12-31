@@ -29,7 +29,7 @@ import dev.mydiary.presentation.ui.components.SceneLandscape
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PinScreen(pendingImport: Boolean, pattern: Boolean, delaySeconds: Int, attempts: Int, patternLogin: (String) -> Unit,
-    setup: Boolean, biometric: Boolean, busy: Boolean, error: String?, unlock: (String, String?) -> Unit, bio: () -> Unit, restore: () -> Unit, localRestore: () -> Unit, dav: () -> Unit) {
+    setup: Boolean, biometric: Boolean, busy: Boolean, error: String?, unlock: (String, String?) -> Unit, bio: () -> Unit, restore: () -> Unit, localRestore: () -> Unit, transferPhone: () -> Unit, dav: () -> Unit) {
     // Never persist either PIN in saved instance state.
     var showPattern by remember(pattern, setup) { mutableStateOf(setup && pattern) }
     var tooShort by remember { mutableStateOf(false) }
@@ -146,6 +146,7 @@ fun PinScreen(pendingImport: Boolean, pattern: Boolean, delaySeconds: Int, attem
             Text(tr("Где хранится копия?", "Where is your backup?"), Modifier.padding(12.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             buildList {
                 add(Triple(tr("Файл или облачная папка", "File or cloud folder"), Icons.Rounded.FolderOpen, localRestore))
+                add(Triple(tr("Перенос с другого телефона", "Move from another phone"), Icons.Rounded.PhoneAndroid, transferPhone))
                 add(Triple("WebDAV", Icons.Rounded.Cloud, dav))
                 if (BuildConfig.HAS_DRIVE) add(Triple(tr("Google Drive · закрытая папка", "Google Drive · private folder"), Icons.Rounded.CloudDownload, restore))
             }.forEach { (label, icon, action) ->

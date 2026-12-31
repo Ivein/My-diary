@@ -532,9 +532,12 @@ class EncryptedDiaryTest {
             check(events.map { it.action } == listOf(BackupAction.VERIFY, BackupAction.VERIFY, BackupAction.SAVE))
             check(events[0].failure == null && events[1].failure != null)
             check(events.last().saved && events.last().bytes == file.length())
-            repeat(51) { session.history.add(BackupAction.AUTO, BackupPlace.LOCAL, it.toLong()) }
+            val saved = events.last()
+            repeat(51) { session.history.add(BackupAction.VERIFY, BackupPlace.LOCAL, it.toLong()) }
+            check(BackupHistory(context).lastSave.value == saved)
             check(BackupHistory(context).recent.value.map { it.bytes } == (50L downTo 1L).toList())
             session.history.clear()
+            check(BackupHistory(context).lastSave.value == saved)
             check(BackupHistory(context).recent.value.isEmpty() && file.length() > 0)
         } finally { file.delete() }
     }
@@ -553,12 +556,14 @@ class EncryptedDiaryTest {
         try {
             check(dev.mydiary.data.export.BackupHeader.read(context.contentResolver, uri).enhanced)
             repo.save(first.copy(body = "Current text"))
+            repo.save(first.copy(id = "extra", blocks = listOf(Block(BlockKind.PHOTO, jpeg = byteArrayOf(1, 2, 3)))))
             var review: RestorePreview? = null
             val cancelled = runCatching {
                 files.restore(uri, pin(), secret = password()) { review = it; false }
             }
             check(cancelled.exceptionOrNull() is CancellationException)
-            check(review == RestorePreview(2, 0, 1, first.createdAt, first.createdAt + 86400000L, true))
+            check(review == RestorePreview(2, 0, 1, first.createdAt, first.createdAt + 86400000L, true,
+                current = DiarySummary(3, 0, 1, 1, first.createdAt, first.createdAt + 86400000L)))
             check(repo.get("first")?.body == "Current text")
             files.restore(uri, pin(), secret = password()) { it == review }
             check(session.database.value == null)
@@ -936,6 +941,8 @@ class EncryptedDiaryTest {
         Assert.assertTrue(repo.history(page.id).isEmpty())
     }
     @Test fun webDavBackupRoundTrip() = runBlocking {
+        var denyDelete = false
+        var uploads = 0
         val files = mutableMapOf<String, ByteArray>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -952,10 +959,11 @@ class EncryptedDiaryTest {
                     val buffer = okio.Buffer()
                     requireNotNull(request.body).writeTo(buffer)
                     files[path] = buffer.readByteArray()
+                    uploads++
                     response.code(201)
                 }
                 "GET" -> response.body(files.getValue(path).toResponseBody())
-                "DELETE" -> { files.remove(path); response.code(204) }
+                "DELETE" -> if (denyDelete) response.code(403) else { files.remove(path); response.code(204) }
                 else -> error("Unexpected request")
             }
             response.build()
@@ -974,7 +982,16 @@ class EncryptedDiaryTest {
             center.backup(Destination.DAV)
             val pinned = center.list(Destination.DAV).first()
             center.togglePin(Destination.DAV, pinned)
-            repeat(5) { center.backup(Destination.DAV) }
+            repeat(3) { center.backup(Destination.DAV) }
+            denyDelete = true
+            center.backup(Destination.DAV)
+            val event = session.history.recent.value.first()
+            check(event.saved && event.cleanupPending && center.status(Destination.DAV).cleanupPending)
+            val before = uploads
+            denyDelete = false
+            center.retryCleanup(Destination.DAV)
+            check(uploads == before && !center.status(Destination.DAV).cleanupPending)
+            center.backup(Destination.DAV)
             val kept = center.list(Destination.DAV)
             check(kept.size == 5 && pinned in kept && copy in kept)
             center.togglePin(Destination.DAV, pinned)

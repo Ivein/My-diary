@@ -14,6 +14,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.mydiary.domain.model.Entry
 import dev.mydiary.domain.model.ConfirmRestore
 import dev.mydiary.domain.model.RestorePreview
+import dev.mydiary.domain.model.DiarySummary
 import dev.mydiary.sqlCipherLoaded
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -322,6 +323,18 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
         try { checkCopy(candidate, pin, installCopy, secret, confirm) }
         finally { pin.fill('\u0000'); secret.fill('\u0000'); candidate.delete() }
 
+    // Query metadata only. A join excludes photos of deleted entries and never loads the image blobs.
+    private fun summary(db: DiaryDatabase): DiarySummary = db.openHelper.writableDatabase.query(
+        """SELECT count(*), coalesce(sum(draft), 0), (SELECT count(*) FROM notebooks),
+                  (SELECT count(*) FROM photos p JOIN entries e ON p.entryId = e.id WHERE e.deletedAt IS NULL),
+                  min(createdAt), max(createdAt)
+           FROM entries WHERE deletedAt IS NULL"""
+    ).use { row ->
+        check(row.moveToFirst())
+        DiarySummary(row.getInt(0), row.getInt(1), row.getInt(2), row.getInt(3),
+            if (row.isNull(4)) null else row.getLong(4), if (row.isNull(5)) null else row.getLong(5))
+    }
+
     private suspend fun checkCopy(candidate: File, pin: CharArray, installCopy: Boolean, secret: CharArray, confirm: ConfirmRestore?): Int = withContext(Dispatchers.IO) {
         gate.withLock {
             val target = context.getDatabasePath("restore-check.db")
@@ -346,14 +359,11 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
                     sql.query("PRAGMA foreign_key_check").use { c -> check(!c.moveToFirst()) }
                     settings = checked.entries().appearance()?.let { org.json.JSONObject(it) }
                     count = checked.entries().countActive()
-                    preview = if (confirm == null) null else sql.query(
-                        """SELECT sum(draft), min(createdAt), max(createdAt), (SELECT count(*) FROM notebooks)
-                           FROM entries WHERE deletedAt IS NULL"""
-                    ).use { row ->
-                        check(row.moveToFirst())
-                        RestorePreview(count, row.getInt(0), row.getInt(3),
-                            if (row.isNull(1)) null else row.getLong(1),
-                            if (row.isNull(2)) null else row.getLong(2), isSetup)
+                    preview = if (confirm == null) null else {
+                        val incoming = summary(checked)
+                        val current = _database.value?.let(::summary)
+                        RestorePreview(incoming.entries, incoming.drafts, incoming.notebooks,
+                            incoming.first, incoming.last, isSetup, incoming.photos, current)
                     }
                 } finally { checked.close() }
                 checking.checkActive()

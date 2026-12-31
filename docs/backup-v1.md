@@ -57,3 +57,9 @@ A transfer checksum alone does not qualify. When the backup password changes,
 the last successful upload per destination is protected on the next cleanup.
 These protections are local to the installation. They do not prevent deletion
 by a user, another client or the storage provider.
+
+## Moving to another phone in 2.8.0-beta4
+
+On the old phone choose Settings → Backups → Move to another phone. Save a separate file, verify it with the original PIN and any backup password, then choose Send file. Confirm transfer completion in the receiving app.
+
+On the new phone choose Restore from backup → Move from another phone. If a diary already exists, open the transfer guide in Backups and select This is the new phone. Compare the dates, active entries, drafts and photo counts. Counts cannot identify individual differences. Save current diary first cancels the pending restore and opens a file picker. Save to a different file, then select the original backup again for verification. Keep the old phone's diary until you have checked the restored entries and photos.

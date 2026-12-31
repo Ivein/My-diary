@@ -48,15 +48,15 @@ internal fun backupFailure(error: Throwable, opening: Boolean = false): BackupFa
 }
 
 data class BackupEvent(val time: Long, val action: BackupAction, val place: BackupPlace,
-    val bytes: Long, val enhanced: Boolean?, val failure: BackupFailure?) {
+    val bytes: Long, val enhanced: Boolean?, val failure: BackupFailure?, val cleanupPending: Boolean = false) {
     val saved get() = failure == null && (action == BackupAction.SAVE || action == BackupAction.AUTO)
-    internal fun encode() = listOf(time, action, place, bytes, enhanced ?: "-", failure ?: "-").joinToString("|")
+    internal fun encode() = listOf(time, action, place, bytes, enhanced ?: "-", failure ?: "-", cleanupPending).joinToString("|")
     companion object {
         internal fun decode(line: String): BackupEvent? = runCatching {
             val fields = line.split('|')
-            require(fields.size == 6)
+            require(fields.size in 6..7)
             BackupEvent(fields[0].toLong(), BackupAction.valueOf(fields[1]), BackupPlace.valueOf(fields[2]),
-                fields[3].toLong(), fields[4].toBooleanStrictOrNull(), fields[5].takeUnless { it == "-" }?.let(BackupFailure::valueOf))
+                fields[3].toLong(), fields[4].toBooleanStrictOrNull(), fields[5].takeUnless { it == "-" }?.let(BackupFailure::valueOf), fields.getOrNull(6) == "true")
         }.getOrNull()
     }
 }
@@ -67,15 +67,21 @@ internal class BackupHistory(context: Context) {
     private val events = MutableStateFlow(prefs.getString("recent", "").orEmpty().lineSequence()
         .mapNotNull(BackupEvent::decode).take(50).toList())
     val recent = events.asStateFlow()
+    private val latest = MutableStateFlow(prefs.getString("lastSave", null)?.let(BackupEvent::decode)
+        ?: events.value.firstOrNull { it.saved })
+    val lastSave = latest.asStateFlow()
 
     @Synchronized private fun save(items: List<BackupEvent>) {
-        prefs.edit().putString("recent", items.joinToString("\n") { it.encode() }).apply()
+        val saved = items.firstOrNull()?.takeIf { it.saved } ?: latest.value
+        prefs.edit().putString("recent", items.joinToString("\n") { it.encode() })
+            .putString("lastSave", saved?.encode()).apply()
+        latest.value = saved
         events.value = items
     }
     fun clear() = save(emptyList())
     @Synchronized fun add(action: BackupAction, place: BackupPlace, bytes: Long = 0,
-                          enhanced: Boolean? = null, failure: BackupFailure? = null) {
-        val event = BackupEvent(System.currentTimeMillis(), action, place, bytes, enhanced, failure)
+                          enhanced: Boolean? = null, failure: BackupFailure? = null, cleanupPending: Boolean = false) {
+        val event = BackupEvent(System.currentTimeMillis(), action, place, bytes, enhanced, failure, cleanupPending)
         save(listOf(event) + events.value.take(49))
     }
 

@@ -1,0 +1,1 @@
+Compare diaries, entries and photos before restoring. Save the current diary first or use the new phone transfer guide. Last save details survive history cleanup. Retry removing old backups without uploading again.
