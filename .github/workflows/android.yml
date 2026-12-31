@@ -13,6 +13,13 @@ concurrency:
 
 jobs:
   verify:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        api: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["26","31","35","36","37.0"]' || '["35"]') }}
+    env:
+      IMAGE: system-images;android-${{ matrix.api }};default;x86_64
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -25,7 +32,7 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64"
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724" "emulator" "system-images;android-35;default;x86_64"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724" "emulator" "$IMAGE"
           rustup default stable
           rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
       - name: Rust tests
@@ -41,7 +48,7 @@ jobs:
         timeout-minutes: 16
         run: |
           sudo chown "$USER" /dev/kvm
-          echo no | avdmanager create avd -n DiaryCI -k "system-images;android-35;default;x86_64"
+          echo no | avdmanager create avd -n DiaryCI -k "$IMAGE"
           export ANDROID_SERIAL=emulator-5562
           "$ANDROID_HOME/emulator/emulator" -avd DiaryCI -port 5562 -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect >emulator.log 2>&1 &
           trap 'adb emu kill || true' EXIT
@@ -53,7 +60,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fdroid-${{ github.sha }}
+          name: fdroid-${{ github.sha }}-api-${{ matrix.api }}
           retention-days: 10
           path: |
             app/build/reports/

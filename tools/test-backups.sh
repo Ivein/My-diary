@@ -6,7 +6,9 @@ set -euo pipefail
 [[ $(adb emu avd name | tr -d '\r' | sed -n '1p') == "$1" ]]
 adb install -R app/build/outputs/apk/fdroid/debug/app-fdroid-debug.apk
 adb install -t -R app/build/outputs/apk/androidTest/fdroid/debug/app-fdroid-debug-androidTest.apk
-adb shell cmd locale set-app-locales dev.mydiary.fdroid --user 0 --locales ru
+if (( $(adb shell getprop ro.build.version.sdk | tr -d '\r') >= 33 )); then
+    adb shell cmd locale set-app-locales dev.mydiary.fdroid --user 0 --locales ru
+fi
 tests=(backupHistoryRoundTrip reviewBeforeReplacingDiary interruptedInstallReturnsToOriginal portableProtectedBackup shareEncryptedBackupWithoutDriveLogin cancelledRestoreKeepsDiaryOpen insufficientSpaceKeepsDiaryOpen backupRestoresUnderItsOwnPinReplacingAnotherDiary webDavBackupRoundTrip)
 if [[ ${LARGE_BACKUP:-false} == true ]]; then tests+=(largeProtectedSqlCipherFile); fi
 printf -v suite 'dev.mydiary.EncryptedDiaryTest#%s,' "${tests[@]}"

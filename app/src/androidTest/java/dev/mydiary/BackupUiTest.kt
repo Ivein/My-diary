@@ -19,10 +19,10 @@ class BackupUiTest {
         compose.setContent {
             RestoreReview(copy, { result = "decision" }) { result = "save" }
         }
-        compose.onNodeWithText("Сейчас").assertExists()
-        compose.onNodeWithText("В копии").assertExists()
-        compose.onNodeWithText("Сейчас записей больше на 3.").assertExists()
-        compose.onNodeWithText("Сначала сохранить текущий дневник").performScrollTo().performClick()
+        compose.onNodeWithText(tr("Сейчас", "Now")).assertExists()
+        compose.onNodeWithText(tr("В копии", "Backup")).assertExists()
+        compose.onNodeWithText(tr("Сейчас записей больше на 3.", "You currently have 3 more entries.")).assertExists()
+        compose.onNodeWithText(tr("Сначала сохранить текущий дневник", "Save current diary first")).performScrollTo().performClick()
         compose.runOnIdle { check(result == "save") }
     }
 
@@ -31,11 +31,11 @@ class BackupUiTest {
         compose.setContent {
             PhoneTransfer(true, true, {}, { result = "send" }, { result = "receive" })
         }
-        compose.onNodeWithText("Сохранить копию").performClick()
+        compose.onNodeWithText(tr("Сохранить копию", "Save backup")).performClick()
         compose.runOnIdle { check(result == "send") }
-        compose.onNodeWithText("Это новый телефон").performScrollTo().performClick()
-        compose.onNodeWithText("Восстановление заменит все текущие дневники.").assertExists()
-        compose.onNodeWithText("Выбрать копию").performClick()
+        compose.onNodeWithText(tr("Это новый телефон", "This is the new phone")).performScrollTo().performClick()
+        compose.onNodeWithText(tr("Восстановление заменит все текущие дневники.", "Restoring replaces all current diaries.")).assertExists()
+        compose.onNodeWithText(tr("Выбрать копию", "Choose backup")).performClick()
         compose.runOnIdle { check(result == "receive") }
     }
 }

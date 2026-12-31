@@ -36,7 +36,7 @@ internal fun RestoreReview(copy: RestorePreview, decide: (Boolean) -> Unit, save
                 metric(tr("Дневники", "Diaries"), now?.notebooks.toString(), copy.notebooks.toString())
                 metric(tr("Записи", "Entries"), now?.entries.toString(), copy.entries.toString())
                 metric(tr("Из них черновики", "Of which drafts"), now?.drafts.toString(), copy.drafts.toString())
-                metric(tr("Фото", "Photos"), now?.photos.toString(), copy.photos.toString())
+                metric(tr("Медиафайлы", "Media files"), now?.photos.toString(), copy.photos.toString())
                 metric(tr("Первая запись", "First entry"), date(now?.first), date(copy.first))
                 metric(tr("Последняя", "Last entry"), date(now?.last), date(copy.last))
                 val difference = (now?.entries ?: 0) - copy.entries

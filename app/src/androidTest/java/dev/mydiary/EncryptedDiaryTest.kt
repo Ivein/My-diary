@@ -105,7 +105,7 @@ class EncryptedDiaryTest {
         val backup = session.snapshot()
         repo.save(Entry("recent", "После копии", "Текст", 1234))
         val failure = runCatching { session.restore(backup, "4321".toCharArray()) }.exceptionOrNull()
-        check(failure?.message?.contains("Недостаточно места") == true)
+        check(failure is BackupException && failure.issue == BackupFailure.SPACE)
         check(repo.get("recent")?.body == "Текст")
     }
 
@@ -281,6 +281,7 @@ class EncryptedDiaryTest {
     }
 
     @Test fun largeImportWithLockAndStagedPhotos() = runBlocking {
+        val pages = if (InstrumentationRegistry.getArguments().getString("rcLoad") == "true") 3000 else 2001
         session.unlock("4321".toCharArray(), "4321".toCharArray())
         val file = File(context.cacheDir, "large.pdf")
         val text = File(context.cacheDir, "large.txt")
@@ -291,7 +292,7 @@ class EncryptedDiaryTest {
             val dateFormat = java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.ENGLISH)
             try {
                 text.bufferedWriter().use { writer ->
-                    repeat(2001) { i ->
+                    repeat(pages) { i ->
                         val date = java.time.LocalDate.of(2026, 1, 1).minusDays(i.toLong())
                         val page = doc.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 841, i + 1).create())
                         paint.textSize = 22f
@@ -321,7 +322,7 @@ class EncryptedDiaryTest {
             val job = async {
                 importer.preview(urls) { event ->
                     stages += event.stage
-                    if (event.total == 2001 && event.done == 5) {
+                    if (event.total == pages && event.done == 5) {
                         reached.complete(Unit)
                         check(resume.await(30, java.util.concurrent.TimeUnit.SECONDS))
                     }
@@ -333,16 +334,16 @@ class EncryptedDiaryTest {
             } finally { resume.countDown() }
             session.unlock("4321".toCharArray())
             job.await().use { preview ->
-                check(preview.entries.size == 2001)
+                check(preview.entries.size == pages)
                 check(preview.entries.all { "2. Coffee" in it.body })
-                check(preview.entries.sumOf { it.blocks.size } == 667)
+                check(preview.entries.sumOf { it.blocks.size } == (pages + 2) / 3)
                 check(preview.entries.none { it.timeUnknown })
                 check(stages.contains("Чтение страниц PDF") && stages.contains("Чтение TXT"))
                 check(preview.entries.first().blocks.single().jpeg == null)
                 var last = 0
-                check(repo.importEntries(preview.entries) { done, _ -> last = done } == 2001)
-                check(last == 2001)
-                check(repo.get(preview.entries[1998].id)?.blocks?.single()?.jpeg != null)
+                check(repo.importEntries(preview.entries) { done, _ -> last = done } == pages)
+                check(last == pages)
+                check(repo.get(preview.entries[pages - 3].id)?.blocks?.single()?.jpeg != null)
             }
             importer.preview(urls).use { check(it.entries.isEmpty()) }
             importer.preview(listOf(urls.last())).use { check(it.entries.isEmpty()) }
@@ -492,18 +493,20 @@ class EncryptedDiaryTest {
         session.unlock("123456".toCharArray(), "123456".toCharArray())
         repo.save(Entry("large", "Stress", "Intact", 12345L))
         session.configureBackups(charArrayOf(), "test passphrase".toCharArray())
+        val mib = if (InstrumentationRegistry.getArguments().getString("fiveGiB") == "true") 5120 else 520
+        check(context.cacheDir.usableSpace > (mib * 3L + 1024) * 1048576L)
         val db = requireNotNull(session.database.value)
         withContext(Dispatchers.IO) {
             db.withTransaction {
                 val sql = db.openHelper.writableDatabase
                 sql.execSQL("CREATE TABLE load_test (payload BLOB)")
-                repeat(520) { sql.execSQL("INSERT INTO load_test VALUES(zeroblob(1048576))") }
+                repeat(mib) { sql.execSQL("INSERT INTO load_test VALUES(zeroblob(1048576))") }
             }
         }
         val start = android.os.SystemClock.elapsedRealtime()
         val copy = session.snapshot()
         val size = copy.length()
-        check(size > 512L * 1024 * 1024)
+        check(size > mib.toLong() * 1048576)
         val sealed = android.os.SystemClock.elapsedRealtime()
         session.lock()
         session.restore(copy, "123456".toCharArray(), "test passphrase".toCharArray())
@@ -511,7 +514,7 @@ class EncryptedDiaryTest {
         check(repo.get("large")?.body == "Intact")
         withContext(Dispatchers.IO) {
             requireNotNull(session.database.value).openHelper.writableDatabase.query("SELECT sum(length(payload)) FROM load_test").use {
-                check(it.moveToFirst() && it.getLong(0) == 520L * 1048576)
+                check(it.moveToFirst() && it.getLong(0) == mib.toLong() * 1048576)
             }
         }
         android.util.Log.i("DiaryLoad", "bytes=$size sealMs=${sealed-start} restoreMs=${android.os.SystemClock.elapsedRealtime()-sealed}")
@@ -650,6 +653,86 @@ class EncryptedDiaryTest {
         Assert.assertArrayEquals(page.blocks.last().jpeg, restored.blocks.last().jpeg)
         dev.mydiary.data.export.CloudShare.cleanup(context, System.currentTimeMillis() + 86400001L)
         Assert.assertTrue(runCatching { context.contentResolver.openInputStream(uri)?.use { it.read() } }.isFailure)
+        Unit
+    }
+
+    private fun rcOnly() = Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("rcLoad") == "true")
+
+    @Test fun rcArchive() = runBlocking {
+        rcOnly()
+        session.unlock("4321".toCharArray(), "4321".toCharArray())
+        val image = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
+        val jpeg = java.io.ByteArrayOutputStream().use {
+            check(image.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it))
+            it.toByteArray()
+        }
+        image.recycle()
+        val longBody = "Журнал 42.".repeat(10000)
+        check(longBody.length == 100000)
+        val start = android.os.SystemClock.elapsedRealtime()
+        repeat(50) { batch ->
+            val pages = List(1000) { index ->
+                val i = batch * 1000 + index
+                val media = if (i % 10 == 0) listOf(Block(BlockKind.PHOTO, id = "image-$i", jpeg = jpeg)) else emptyList()
+                Entry("rc-$i", "Page $i", if (i == 1) longBody else "День $i", 1700000000000L + i * 60000L, blocks = media)
+            }
+            check(repo.importEntries(pages) == pages.size)
+        }
+        check(repo.feed(64).first().first().id == "rc-49999")
+        val copy = session.snapshot()
+        session.restore(copy, "4321".toCharArray()) {
+            check(it.entries == 50000 && it.photos == 5000 && it.current?.entries == 50000)
+            true
+        }
+        session.unlock("4321".toCharArray())
+        check(repo.get("rc-1")?.body == longBody)
+        check(repo.get("rc-49990")?.blocks?.single()?.jpeg?.contentEquals(jpeg) == true)
+        check(repo.feed(64).first().first().id == "rc-49999")
+        android.util.Log.i("DiaryLoad", "archiveMs=" + (android.os.SystemClock.elapsedRealtime() - start))
+        Unit
+    }
+
+    @Test fun rcTenRestores() = runBlocking {
+        rcOnly()
+        fun pin() = "456789".toCharArray()
+        session.unlock(pin(), pin())
+        repo.save(Entry("marker", "Запись", "Исходный текст", 123456L, tags = listOf("тест")))
+        repeat(10) { round ->
+            if (round == 5) session.configureBackups(charArrayOf(), "test passphrase".toCharArray())
+            val copy = session.snapshot()
+            check(copy.extension == if (round < 5) "db" else "mydiary")
+            repo.save(Entry("later", "После", "Не входит в копию", 123457L))
+            session.restore(copy, pin(), if (round < 5) charArrayOf() else "test passphrase".toCharArray())
+            session.unlock(pin())
+            check(repo.get("later") == null)
+            val marker = requireNotNull(repo.get("marker"))
+            check(marker.body == "Исходный текст" && marker.tags.single() == "тест")
+            if (round in 5..8 && !session.vault.protectedBackups)
+                session.configureBackups(charArrayOf(), "test passphrase".toCharArray())
+        }
+    }
+
+    @Test fun rcTextImport() = runBlocking {
+        rcOnly()
+        session.unlock("4321".toCharArray(), "4321".toCharArray())
+        val text = File.createTempFile("rc-import", ".txt", context.cacheDir)
+        try {
+            text.bufferedWriter().use { out ->
+                repeat(10000) { i ->
+                    val date = java.time.LocalDate.of(2026, 1, 1).minusDays(i.toLong())
+                    out.appendLine(date.toString().replace('-', '/') + " 10:25")
+                    out.appendLine().appendLine("Day $i").appendLine("1. Walk").appendLine("2. Coffee").appendLine("-".repeat(45))
+                }
+            }
+            val importer = dev.mydiary.data.repository.ImportRepositoryImpl(context, session)
+            val urls = listOf(android.net.Uri.fromFile(text).toString())
+            importer.preview(urls).use { preview ->
+                check(preview.entries.size == 10000)
+                check(preview.entries.all { !it.timeUnknown && "2. Coffee" in it.body })
+                check(repo.importEntries(preview.entries) == 10000)
+            }
+            importer.preview(urls).use { check(it.entries.isEmpty()) }
+        } finally { text.delete() }
         Unit
     }
 

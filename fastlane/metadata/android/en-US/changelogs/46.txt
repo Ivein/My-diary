@@ -1,0 +1,1 @@
+2.8.0 release candidate. Compare diaries before restoring, transfer them between phones and review backup history. Save and verify a separate backup before updating.
