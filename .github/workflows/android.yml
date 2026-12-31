@@ -32,6 +32,11 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64"
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+          sdkmanager_path=$(find -L "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -1)
+          test -x "$sdkmanager_path"
+          tools_bin=$(dirname "$sdkmanager_path")
+          export PATH="$tools_bin:$ANDROID_HOME/platform-tools:$PATH"
+          printf '%s\n' "$tools_bin" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724" "emulator" "$IMAGE"
           rustup default stable
           rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
