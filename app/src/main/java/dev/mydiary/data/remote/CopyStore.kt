@@ -55,6 +55,7 @@ internal fun InputStream.transferChecked(output: OutputStream? = null, total: Lo
 }
 
 internal interface CopyStore {
+    fun enhanced(item: CopyItem): Boolean
     fun list(): List<CopyItem>
     fun put(name: String, source: File): CopyItem
     fun read(item: CopyItem, output: OutputStream? = null)
@@ -62,6 +63,9 @@ internal interface CopyStore {
 }
 
 internal class TreeStore(private val resolver: ContentResolver, private val tree: Uri) : CopyStore {
+    override fun enhanced(item: CopyItem) =
+        dev.mydiary.data.export.BackupHeader.read(resolver, Uri.parse(item.id)).enhanced
+
     private val root = DocumentsContract.getTreeDocumentId(tree)
     fun writableName(): String {
         val folder = DocumentsContract.buildDocumentUriUsingTree(tree, root)
@@ -117,6 +121,15 @@ internal class DavStore(http: OkHttpClient, address: String, user: String, passw
     private fun request(name: String? = null): Request.Builder {
         val url = if (name == null) folder else folder.newBuilder().addPathSegment(name).build()
         return Request.Builder().url(url).header("Authorization", auth)
+    }
+    override fun enhanced(item: CopyItem): Boolean {
+        require(CopyNames.parse(item.name, item.id) == item)
+        return run(request(item.name).header("Range", "bytes=0-50").get()).use { response ->
+            val body = requireNotNull(response.body)
+            val size = if (response.code == 206) response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                else body.contentLength().takeIf { it > 0 }
+            dev.mydiary.data.export.BackupHeader.inspect(item.name, size, body.byteStream()).enhanced
+        }
     }
     private val syncName = "QuietPages-sync-v1.db"
 

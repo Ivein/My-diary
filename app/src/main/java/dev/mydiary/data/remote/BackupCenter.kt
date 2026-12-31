@@ -1,6 +1,8 @@
 package dev.mydiary.data.remote
 
 import dev.mydiary.tr
+import dev.mydiary.data.local.BackupAction
+import dev.mydiary.data.local.BackupPlace
 import dev.mydiary.data.local.BackupMeter
 
 import android.content.Context
@@ -125,6 +127,7 @@ class BackupCenter @Inject constructor(
         is IllegalStateException, is IllegalArgumentException -> e.message ?: tr("Не удалось обработать копию", "Could not process backup")
         is SecurityException -> tr("Доступ отозван. Настройте папку заново.", "Access revoked. Set up the folder again.")
         is javax.net.ssl.SSLException -> tr("Не удалось проверить сертификат сервера", "Could not verify the server certificate")
+        is java.io.IOException -> dev.mydiary.data.local.backupFailure(e).hint()
         else -> tr("Проверьте доступ к папке, свободное место и подключение", "Check folder access, free space and connection")
     }
 
@@ -195,39 +198,53 @@ class BackupCenter @Inject constructor(
         val owner = if (d == Destination.CLOUD) {
             prefs.getString("cloudOwner", null) ?: CopyNames.owner().also { prefs.edit().putString("cloudOwner", it).apply() }
         } else this.owner
-        val file = session.snapshot()
-        try {
-            val digest = file.inputStream().use { it.transferChecked(total = file.length()) }
-            val now = System.currentTimeMillis()
-            val item = store.put("Diary-$now-$owner-$digest.${file.extension}", file)
-            store.read(item)
-            currentCoroutineContext().ensureActive()
-            val listing = store.list()
-            check(listing.any { it.name == item.name }) { tr("Файл не появился в папке", "File missing from folder") }
-            BackupMeter.stage(tr("Очистка старых копий", "Applying retention")).finish()
-            val protectBefore = prefs.getLong("protectBefore$d", 0)
-            if (protectBefore > 0L) {
-                listing.firstOrNull { it.owner == owner && it.time == protectBefore }?.let { pin(d, it.name) }
-            }
-            check(prefs.edit().remove("protectBefore$d").putLong("last$d", now).remove("error$d").commit())
-            // Never prune another installation's backups or the freshly verified file.
-            CopyNames.expired(listing, owner, status(d).keep, protectedCopies(d)).filter { it.time < now }.forEach {
+        val action = if (scheduled) BackupAction.AUTO else BackupAction.SAVE
+        val place = BackupPlace.valueOf(d.name)
+        session.history.track(action, place) {
+            val file = session.snapshot()
+            try {
+                val digest = file.inputStream().use { it.transferChecked(total = file.length()) }
+                val now = System.currentTimeMillis()
+                val item = store.put("Diary-$now-$owner-$digest.${file.extension}", file)
+                store.read(item)
                 currentCoroutineContext().ensureActive()
-                store.remove(it)
-            }
-        } finally { file.delete() }
+                val listing = store.list()
+                check(listing.any { it.name == item.name }) { tr("Файл не появился в папке", "File missing from folder") }
+                BackupMeter.stage(tr("Очистка старых копий", "Applying retention")).finish()
+                val protectBefore = prefs.getLong("protectBefore$d", 0)
+                if (protectBefore > 0L) {
+                    listing.firstOrNull { it.owner == owner && it.time == protectBefore }?.let { pin(d, it.name) }
+                }
+                check(prefs.edit().remove("protectBefore$d").putLong("last$d", now).remove("error$d").commit())
+                // Never prune another installation's backups or the freshly verified file.
+                CopyNames.expired(listing, owner, status(d).keep, protectedCopies(d)).filter { it.time < now }.forEach {
+                    currentCoroutineContext().ensureActive()
+                    store.remove(it)
+                }
+                session.history.add(action, place, file.length(), file.extension == "mydiary")
+            } finally { file.delete() }
+        }
     }
+
+    suspend fun enhanced(d: Destination, item: CopyItem) = operation(d) { it.enhanced(item) }
 
     suspend fun list(d: Destination) = operation(d) { it.list().sortedByDescending(CopyItem::time) }
 
     suspend fun useCopy(d: Destination, item: CopyItem, pin: CharArray, password: CharArray, verify: Boolean,
                         confirm: dev.mydiary.domain.model.ConfirmRestore? = null): Int =
         try { operation(d) { store ->
-            val temp = download(store, item)
-            val count = if (verify) session.verify(temp, pin, password)
-                else { session.restore(temp, pin, password, confirm); 0 }
-            check(prefs.edit().putString("verified$d", item.name).commit())
-            count
+            val action = if (verify) BackupAction.VERIFY else BackupAction.RESTORE
+            val place = BackupPlace.valueOf(d.name)
+            session.history.track(action, place) {
+                val temp = download(store, item)
+                val size = temp.length()
+                val enhanced = dev.mydiary.data.local.BackupCrypto.isEnhanced(temp)
+                val count = if (verify) session.verify(temp, pin, password)
+                    else { session.restore(temp, pin, password, confirm); 0 }
+                check(prefs.edit().putString("verified$d", item.name).commit())
+                session.history.add(action, place, size, enhanced)
+                count
+            }
         } } finally { pin.fill(0.toChar()); password.fill(0.toChar()) }
 
     suspend fun download(d: Destination, item: CopyItem) = operation(d) { download(it, item) }

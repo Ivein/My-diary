@@ -30,23 +30,32 @@ internal data class BackupHeader(val name: String, val enhanced: Boolean, val by
         fun inspect(name: String, size: Long?, input: InputStream): BackupHeader {
             val stream = DataInputStream(input)
             val prefix = ByteArray(8)
-            stream.readFully(prefix)
+            try { stream.readFully(prefix) } catch (_: java.io.EOFException) {
+                throw IllegalArgumentException(tr("Файл пуст или обрезан. Выберите полную копию.", "Empty or truncated file. Choose a complete backup."))
+            }
             val enhanced = prefix.copyOf(7).contentEquals("MYDIARY".toByteArray())
             if (enhanced) {
                 require(prefix[7].toInt() == 1) {
                     tr("Для этой версии копии обновите My diary.", "Update My diary to open this backup version.")
                 }
-                stream.readFully(ByteArray(35))
-                val length = stream.readLong()
+                val length = try {
+                    stream.readFully(ByteArray(35))
+                    stream.readLong()
+                } catch (_: java.io.EOFException) {
+                    throw IllegalArgumentException(tr("Не хватает данных в заголовке. Скачайте копию заново.", "Incomplete header. Download the backup again."))
+                }
                 require(length in 4096L..BackupCrypto.MAX_DB &&
                     (size == null || size == encodedLength(length))) {
                     tr("Размер копии не совпадает с заголовком. Скачайте файл заново.",
                         "Backup size does not match its header. Download the file again.")
                 }
             } else {
-                require(!name.endsWith(".mydiary", true) && (size == null ||
-                    (size in 4096L..BackupCrypto.MAX_DB && size % 512L == 0L)) &&
-                    !prefix.decodeToString().startsWith("SQLite") && !prefix.decodeToString().startsWith("%PDF")) {
+                // SQLCipher starts with a random salt. Only opening the DB can confirm this candidate.
+                val signature = prefix.decodeToString()
+                val other = listOf("SQLite", "%PDF", "PK\u0003\u0004", "GIF8", "RIFF", "<!DOCT", "<html")
+                require(other.none { signature.startsWith(it, true) } &&
+                    !(size == null && name.endsWith(".mydiary", true)) &&
+                    (size == null || (size in 4096L..BackupCrypto.MAX_DB && size % 512L == 0L))) {
                     tr("Нужна резервная копия My diary в формате .db или .mydiary. Для PDF и TXT используйте импорт.",
                         "Select a My diary .db or .mydiary backup. Use Import for PDF and TXT.")
                 }

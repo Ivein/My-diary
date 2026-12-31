@@ -45,6 +45,11 @@ import dev.mydiary.presentation.ui.components.dateLabel
     }) { padding ->
         SectionSwitch(page, { if (it == null) 0 else 1 }) { visible ->
             val bounds = Modifier.fillMaxSize().padding(padding)
+            if (visible == SettingsPage.BACKUP) {
+                BackupHub(bounds, state, app, { export(ExportFormat.BACKUP) }, localRestore, folder, browse,
+                    automatic, signIn, backup, restore)
+                return@SectionSwitch
+            }
             if (visible == SettingsPage.TRASH) {
                 val trash by entries.trash.collectAsStateWithLifecycle()
                 val error by entries.error.collectAsStateWithLifecycle()
@@ -108,92 +113,7 @@ import dev.mydiary.presentation.ui.components.dateLabel
                     }
                     SettingsPage.REMINDERS -> SettingsCard(tr("Ежедневное напоминание", "Daily reminder")) { ReminderSettings() }
                     SettingsPage.SYNC -> SyncControls(state, app) { browse(Destination.DAV) }
-                    SettingsPage.BACKUP -> {
-                        BackupProtection(state.protectedBackups, state.busy, app::configureBackups, state.lostKey, app::repairBackups)
-                        val activity = androidx.activity.compose.LocalActivity.current
-                        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-                        SettingsCard(tr("Облако через Android", "Cloud sharing via Android")) {
-                            Text(tr("Выберите облачное приложение в меню Android. Подтвердите загрузку и проверьте, что файл появился в облаке.", "Choose a cloud app in Android, confirm the upload and check that your file appears there."))
-                            Button({
-                                app.shareBackup { intent ->
-                                    if (activity != null && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-                                        try { activity.startActivity(android.content.Intent.createChooser(intent, tr("Куда сохранить копию", "Save backup to"))) }
-                                        catch (_: android.content.ActivityNotFoundException) { app.message(tr("Выберите «Сохранить зашифрованную копию»", "Choose Save encrypted backup")) }
-                                    }
-                                }
-                            }, Modifier.fillMaxWidth(), enabled = !state.busy) {
-                                Icon(Icons.Rounded.CloudUpload, null)
-                                Spacer(Modifier.width(8.dp))
-                                Text(tr("Отправить в облако", "Share to cloud"))
-                            }
-                            Text(tr("Передаётся зашифрованный файл всех дневников с вложениями. Выберите «Восстановить из файла» и введите PIN на момент создания копии. Для .mydiary понадобится и пароль.", "The encrypted file contains all diaries and attachments. Select Restore from file and use the original PIN plus the backup password for .mydiary."),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        SettingsCard(tr("Копия в файле", "File backup")) {
-                            Text(tr("Выберите облако или память телефона в системном меню «Файлы». Копию можно проверить без замены записей.", "Choose cloud or device storage in Files. Verify a backup before restoring."))
-                            Button(onClick = { export(ExportFormat.BACKUP) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text(tr("Сохранить зашифрованную копию", "Save encrypted backup")) }
-                            OutlinedButton(onClick = localRestore, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text(tr("Восстановить из файла", "Restore from file")) }
-                        }
-                        state.stores.forEach { (d, status) ->
-                            SettingsCard(d.title) {
-                                val local = d == Destination.LOCAL
-                                val cloud = d == Destination.CLOUD
-                                status.folder?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
-                                Text(if (local) tr("Выберите папку для зашифрованных копий. Для защиты от потери телефона храните копию и вне устройства.", "Choose a folder for encrypted backups. Keep a copy off your phone in case you lose it.")
-                                    else if (cloud) tr("Выберите папку облачного приложения с постоянным доступом. Если сервис не показан, используйте «Отправить в облако» или WebDAV. Автокопирование идёт в сети без тарификации.", "Choose a cloud folder with persistent access. If unavailable, use Share to cloud or WebDAV. Automatic backups use unmetered networks.")
-                                    else tr("Для автоматических копий укажите HTTPS-адрес папки WebDAV и пароль приложения. Копирование идёт в сети без тарификации.", "Enter a WebDAV folder HTTPS URL and app password. Automatic backups use unmetered networks."),
-                                    style = MaterialTheme.typography.bodyMedium)
-                                if (!status.configured) {
-                                    OutlinedButton({ if (local || cloud) folder(d) else browse(d) }, Modifier.fillMaxWidth(), enabled = !state.busy) {
-                                        Text(if (local) tr("Выбрать папку", "Choose folder") else if (cloud) tr("Выбрать облачную папку", "Choose cloud folder") else tr("Подключить WebDAV", "Connect WebDAV"))
-                                    }
-                                } else {
-                                    Text(if (status.last == 0L) tr("Копий пока не создано", "No backups yet") else tr("Последняя копия · ${dateLabel(status.last)}", "Last backup · ${dateLabel(status.last)}"),
-                                        style = MaterialTheme.typography.labelLarge)
-                                    status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                                    Button({ app.copyNow(d) }, Modifier.fillMaxWidth(), enabled = !state.busy) { Text(tr("Создать копию сейчас", "Back up now")) }
-                                    OutlinedButton({ browse(d) }, Modifier.fillMaxWidth()) { Text(tr("Проверить или восстановить", "Verify or restore")) }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(tr("Ежедневно", "Daily"), Modifier.weight(1f))
-                                        Switch(status.automatic, { app.schedule(d, it) })
-                                    }
-                                    Text(tr("Сколько копий хранить", "Backups to keep"), style = MaterialTheme.typography.titleSmall)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        listOf(3, 7, 14).forEach { n -> FilterChip(status.keep == n, { app.keep(d, n) }, label = { Text("$n") }) }
-                                    }
-                                    Text(tr("После проверки новой копии старые копии этой установки сверх лимита удаляются.", "After verifying a new backup, this device deletes its oldest copies over the limit."), style = MaterialTheme.typography.bodySmall)
-                                    if (cloud) Text(tr("Проверка подтверждает чтение из папки. Завершение загрузки проверьте в облачном приложении.", "Verification checks folder access. Check your cloud app for upload status."), style = MaterialTheme.typography.bodySmall)
-                                    TextButton({ app.disconnect(d) }, enabled = !state.busy) { Text(tr("Отключить без удаления файлов", "Disconnect and keep files")) }
-                                }
-                            }
-                        }
-                        if (BuildConfig.HAS_DRIVE) SettingsCard(tr("Google Drive · прямое подключение", "Google Drive · direct connection")) {
-                            Text(tr("Требует разрешения Google. Если вход заблокирован, выберите «Отправить в облако» в начале страницы.", "Requires Google authorization. If blocked, use Share to cloud above."), style = MaterialTheme.typography.bodyMedium)
-                            Text(tr("Зашифрованная копия базы сохраняется в закрытой папке приложения в Google Drive. Сохраните PIN и, для .mydiary, пароль копии.", "The encrypted backup goes into a private Google Drive folder. Keep the original PIN and, for .mydiary, the backup password."), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(if (state.lastBackup == 0L) tr("Последняя копия: ещё не создана", "Last backup: none yet") else tr("Последняя копия: ${dateLabel(state.lastBackup)}", "Last backup: ${dateLabel(state.lastBackup)}"), style = MaterialTheme.typography.labelLarge)
-                            state.backupError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                            var diagnostics by remember { mutableStateOf(false) }
-                            TextButton({ diagnostics = !diagnostics }) { Text(tr("Диагностика подключения", "Connection diagnostics")) }
-                            if (diagnostics) androidx.compose.foundation.text.selection.SelectionContainer {
-                                Text(remember { app.signature() }, style = MaterialTheme.typography.bodySmall)
-                            }
-                            OutlinedButton(onClick = signIn, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text(if (state.signedIn) tr("Проверить доступ Google", "Check Google access") else tr("Подключить Google Drive", "Connect Google Drive")) }
-                            Button(onClick = backup, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
-                                Icon(Icons.Rounded.CloudUpload, null); Spacer(Modifier.width(8.dp)); Text(tr("Создать резервную копию", "Create backup"))
-                            }
-                            OutlinedButton(onClick = restore, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
-                                Icon(Icons.Rounded.Restore, null); Spacer(Modifier.width(8.dp)); Text(tr("Восстановить дневник", "Restore diary"))
-                            }
-                            HorizontalDivider()
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(tr("Копировать раз в сутки", "Back up daily"), style = MaterialTheme.typography.titleMedium)
-                                    Text(tr("В сети без тарификации, например Wi-Fi. Точное время определяет Android.", "On unmetered networks such as Wi-Fi. Android determines the exact time."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Switch(state.automatic, automatic, enabled = !state.busy)
-                            }
-                        }
-                    }
+                    SettingsPage.BACKUP -> Unit
                     SettingsPage.TRANSFER -> {
                         SettingsCard(tr("Восстановить дневник", "Restore diary")) {
                             Text(tr("Выберите резервную копию My diary (.mydiary или .db). Перед заменой вы увидите число записей и даты.",

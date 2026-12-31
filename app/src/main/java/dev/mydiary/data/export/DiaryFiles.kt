@@ -1,6 +1,8 @@
 package dev.mydiary.data.export
 
 import dev.mydiary.tr
+import dev.mydiary.data.local.BackupAction
+import dev.mydiary.data.local.BackupPlace
 import dev.mydiary.data.local.BackupMeter
 
 import android.content.Context
@@ -44,16 +46,19 @@ class DiaryFiles @Inject constructor(@ApplicationContext private val context: Co
             val mode = if (uri.scheme == "content") "w" else "wt"
             NativeExport().use { engine ->
                 if (format == ExportFormat.BACKUP) {
-                    val snapshot = session.snapshot()
-                    try {
-                        ParcelFileDescriptor.open(snapshot, ParcelFileDescriptor.MODE_READ_ONLY).use { source ->
-                            requireNotNull(resolver.openFileDescriptor(uri, mode)).use { target ->
-                                val meter = BackupMeter.stage(tr("Запись файла", "Writing file"))
-                                try { engine.copyBackup(source.fd, target.fd, meter) }
-                                finally { meter.checkActive() }
+                    session.history.track(BackupAction.SAVE, BackupPlace.FILE) {
+                        val snapshot = session.snapshot()
+                        try {
+                            ParcelFileDescriptor.open(snapshot, ParcelFileDescriptor.MODE_READ_ONLY).use { source ->
+                                requireNotNull(resolver.openFileDescriptor(uri, mode)).use { target ->
+                                    val meter = BackupMeter.stage(tr("Запись файла", "Writing file"))
+                                    try { engine.copyBackup(source.fd, target.fd, meter) }
+                                    finally { meter.checkActive() }
+                                }
                             }
-                        }
-                    } finally { snapshot.delete() }
+                            session.history.add(BackupAction.SAVE, BackupPlace.FILE, snapshot.length(), snapshot.extension == "mydiary")
+                        } finally { snapshot.delete() }
+                    }
                 } else {
                     session.withExport { dao ->
                         val total = dao.exportCount()
@@ -106,23 +111,30 @@ class DiaryFiles @Inject constructor(@ApplicationContext private val context: Co
 
     suspend fun restore(uri: Uri, pin: CharArray, verifyOnly: Boolean = false, secret: CharArray = charArrayOf(),
                         confirm: ConfirmRestore? = null) = withContext(Dispatchers.IO) {
-        val temp = File.createTempFile("import-encrypted-", ".db", context.cacheDir)
-        try {
-            requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
-                temp.outputStream().use { out ->
-                    val length = (input as? java.io.FileInputStream)?.let {
-                        runCatching { it.channel.size() }.getOrNull()
-                    } ?: 0L
-                    if (length > 0) {
-                        require(length <= dev.mydiary.data.local.BackupCrypto.MAX_BYTES)
-                        dev.mydiary.data.local.requireSpace(context.cacheDir, length * 2)
+        val action = if (verifyOnly) BackupAction.VERIFY else BackupAction.RESTORE
+        session.history.track(action, BackupPlace.FILE) {
+            val temp = File.createTempFile("import-encrypted-", ".db", context.cacheDir)
+            try {
+                requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                    temp.outputStream().use { out ->
+                        val length = (input as? java.io.FileInputStream)?.let {
+                            runCatching { it.channel.size() }.getOrNull()
+                        } ?: 0L
+                        if (length > 0) {
+                            require(length <= dev.mydiary.data.local.BackupCrypto.MAX_BYTES)
+                            dev.mydiary.data.local.requireSpace(context.cacheDir, length)
+                        }
+                        BackupMeter.stage(tr("Чтение копии", "Reading backup")).copy(input, out, length, context.cacheDir)
+                        require(temp.length() >= 4096) { tr("Файл резервной копии повреждён", "Damaged backup file") }
                     }
-                    BackupMeter.stage(tr("Чтение копии", "Reading backup")).copy(input, out, length, context.cacheDir)
-                    require(temp.length() >= 4096) { tr("Файл резервной копии повреждён", "Damaged backup file") }
                 }
-            }
-            if (verifyOnly) session.verify(temp, pin, secret) else { session.restore(temp, pin, secret, confirm); 0 }
-        } finally { temp.delete(); secret.fill(0.toChar()); pin.fill('\u0000') }
+                val size = temp.length()
+                val enhanced = dev.mydiary.data.local.BackupCrypto.isEnhanced(temp)
+                val count = if (verifyOnly) session.verify(temp, pin, secret) else { session.restore(temp, pin, secret, confirm); 0 }
+                session.history.add(action, BackupPlace.FILE, size, enhanced)
+                count
+            } finally { temp.delete(); secret.fill(0.toChar()); pin.fill('\u0000') }
+        }
     }
 
     private fun metadata(entry: Entry) = buildList {

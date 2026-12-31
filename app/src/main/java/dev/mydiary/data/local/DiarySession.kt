@@ -34,6 +34,7 @@ import javax.inject.Singleton
 
 @Singleton
 class DiarySession @Inject constructor(@ApplicationContext private val context: Context, val vault: KeyVault) : SessionRepository {
+    internal val history = BackupHistory(context)
     private val gate = Mutex()
     private val timing = MutableStateFlow<PinTiming?>(null)
     override val pinTiming = timing.asStateFlow()
@@ -328,8 +329,7 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
             try {
                 context.deleteDatabase("restore-check.db")
                 target.parentFile?.mkdirs()
-                if (requireNotNull(target.parentFile).usableSpace < candidate.length() + 8388608L)
-                    throw android.system.ErrnoException("restore", android.system.OsConstants.ENOSPC)
+                requireSpace(requireNotNull(target.parentFile), 0)
                 BackupCrypto.unpack(candidate, target, secret)
                 val salt = salt(target)
                 val key = PinCrypto.derive(pin, salt)
@@ -400,7 +400,8 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
                     it is android.system.ErrnoException && it.errno == android.system.OsConstants.ENOSPC
                 }
                 if (full) throw IllegalStateException(tr("Недостаточно места для восстановления. Освободите место и повторите попытку.", "Free up space and try restoring again."), e)
-                throw IllegalStateException(tr("Не удалось открыть копию. Проверьте PIN, пароль копии, целостность файла и свободное место.", "Could not open backup. Check your PIN, backup password, file integrity and available space."), e)
+                if (e is BackupException) throw e
+                throw BackupException(backupFailure(e, opening = true), e)
             } finally { password?.fill(0); context.deleteDatabase("restore-check.db") }
         }
     }

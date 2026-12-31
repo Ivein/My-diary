@@ -49,6 +49,8 @@ class AppViewModel @Inject constructor(
     private val drive = driveProvider.orElse(null)
     private val _state = MutableStateFlow(AppState())
     val state = _state.asStateFlow()
+    val backupHistory = local.history.recent
+    fun clearBackupHistory() = local.history.clear()
     val pinTiming = session.pinTiming
     private val locking = MutableStateFlow(false)
     val unlocked = session.unlocked.combine(locking) { open, closing -> open && !closing }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -305,6 +307,8 @@ class AppViewModel @Inject constructor(
         _state.update { it.copy(items = items) }
     }
     private fun verified(count: Int) = message(tr("Копия проверена. Записей в дневнике — $count.", "Backup verified. Diary entries: $count."))
+    suspend fun enhanced(d: Destination, item: CopyItem) = center.enhanced(d, item)
+    suspend fun enhanced(item: DriveBackup) = requireNotNull(drive).enhanced(item)
     fun checkDrive(item: DriveBackup, pin: String, secret: String) = backupTask {
         verified(local.verify(requireNotNull(drive).download(item), pin.toCharArray(), secret.toCharArray()))
     }

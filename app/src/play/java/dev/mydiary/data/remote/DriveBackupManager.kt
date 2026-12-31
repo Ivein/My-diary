@@ -1,6 +1,8 @@
 package dev.mydiary.data.remote
 
 import dev.mydiary.tr
+import dev.mydiary.data.local.BackupAction
+import dev.mydiary.data.local.BackupPlace
 
 import android.content.Context
 import androidx.work.*
@@ -176,6 +178,7 @@ class DriveBackupManager @Inject constructor(
                     uploaded.optString("md5Checksum") == md5.digest().joinToString("") { "%02x".format(it) }) {
                     tr("Google Drive не подтвердил целостность копии", "Google Drive could not verify backup integrity")
                 }
+                session.history.add(BackupAction.SAVE, BackupPlace.DRIVE, snapshot.length(), snapshot.extension == "mydiary")
                 prefs.edit().putLong("last-backup", System.currentTimeMillis()).remove("last-error").apply()
             } finally { snapshot.delete() }
         }
@@ -196,6 +199,18 @@ class DriveBackupManager @Inject constructor(
     override suspend fun restore(backup: DriveBackup, pin: CharArray) {
         val file = try { download(backup) } catch (e: Exception) { pin.fill('\u0000'); throw e }
         try { session.restore(file, pin) } finally { file.delete(); pin.fill('\u0000') }
+    }
+    override suspend fun enhanced(backup: DriveBackup) = withContext(Dispatchers.IO) {
+        gate.withLock {
+            require(backup.id.matches(Regex("[A-Za-z0-9_-]+")))
+            val request = Request.Builder().url("$API/${backup.id}?alt=media").header("Range", "bytes=0-50").build()
+            execute(request, token()).use { response ->
+                val body = requireNotNull(response.body)
+                val size = if (response.code == 206) response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                    else body.contentLength().takeIf { it > 0 }
+                dev.mydiary.data.export.BackupHeader.inspect(backup.name, size, body.byteStream()).enhanced
+            }
+        }
     }
     override suspend fun download(backup: DriveBackup): File = withContext(Dispatchers.IO) {
         gate.withLock {

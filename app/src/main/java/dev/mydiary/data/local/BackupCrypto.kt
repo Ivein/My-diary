@@ -68,11 +68,17 @@ internal object BackupCrypto {
         } finally { data.fill(0) }
     }
 
-    fun unpack(source: File, target: File, secret: CharArray) {
-        require(source.length() in 4096L..MAX_BYTES)
+    fun isEnhanced(source: File): Boolean {
         val prefix = ByteArray(magic.size)
         source.inputStream().use { java.io.DataInputStream(it).readFully(prefix) }
-        if (prefix.contentEquals(magic)) {
+        return prefix.contentEquals(magic)
+    }
+
+    fun unpack(source: File, target: File, secret: CharArray) {
+        require(source.length() in 4096L..MAX_BYTES)
+        val dir = requireNotNull(target.parentFile)
+        if (isEnhanced(source)) {
+            requireSpace(dir, source.length())
             withPassword(secret) {
                 val meter = BackupMeter.stage(tr("Расшифровка", "Decrypting"))
                 val ok = transform(source.path, target.path, it, false, meter)
@@ -81,6 +87,10 @@ internal object BackupCrypto {
             }
         } else {
             require(source.length() <= MAX_DB)
+            // Only processCopy passes a disposable, private, already downloaded file.
+            // Same-filesystem rename avoids a second full database read and write.
+            if (source.renameTo(target)) return
+            requireSpace(dir, source.length())
             val meter = BackupMeter.stage(tr("Подготовка базы", "Preparing database"))
             source.inputStream().use { input -> target.outputStream().use { meter.copy(input, it, source.length()) } }
         }

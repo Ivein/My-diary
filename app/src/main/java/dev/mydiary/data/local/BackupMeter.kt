@@ -63,8 +63,5 @@ internal class BackupMeter(private val report: (BackupStep) -> Unit = {}) {
 }
 
 internal fun requireSpace(dir: File, bytes: Long) {
-    check(bytes <= dir.usableSpace - 8L * 1024 * 1024) {
-        tr("Недостаточно места. Освободите место для копии и повторите попытку.",
-           "Not enough free space for the backup. Free up space and retry.")
-    }
+    if (bytes > dir.usableSpace - 8L * 1024 * 1024) throw BackupException(BackupFailure.SPACE)
 }

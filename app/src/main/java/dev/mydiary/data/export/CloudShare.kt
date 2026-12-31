@@ -1,6 +1,8 @@
 package dev.mydiary.data.export
 
 import dev.mydiary.tr
+import dev.mydiary.data.local.BackupAction
+import dev.mydiary.data.local.BackupPlace
 
 import android.content.ClipData
 import android.content.Context
@@ -35,25 +37,28 @@ internal object CloudShare {
         val dir = directory(context)
         check(dir.isDirectory || dir.mkdirs()) { tr("Не удалось подготовить папку для отправки", "Could not prepare the sharing folder") }
         cleanup(context)
-        val snapshot = session.snapshot()
-        try {
-            val time = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmmss"))
-            val file = File(dir, "MyDiary-$time-${java.util.UUID.randomUUID().toString().take(8)}.${snapshot.extension}")
-            // Both paths belong to the app cache. The live database is never exposed.
-            check(snapshot.renameTo(file)) { tr("Не удалось подготовить файл копии", "Could not prepare the backup file") }
+        session.history.track(BackupAction.SHARE, BackupPlace.ANDROID) {
+            val snapshot = session.snapshot()
             try {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.backups", file)
-                WorkManager.getInstance(context).enqueue(
-                    OneTimeWorkRequestBuilder<ShareCleanupWorker>().setInitialDelay(1, TimeUnit.DAYS).build()
-                )
-                Intent(Intent.ACTION_SEND).apply {
-                    type = "application/octet-stream"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newRawUri(file.name, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            } catch (e: Exception) { file.delete(); throw e }
-        } finally { snapshot.delete() }
+                val time = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmmss"))
+                val file = File(dir, "MyDiary-$time-${java.util.UUID.randomUUID().toString().take(8)}.${snapshot.extension}")
+                // Both paths belong to the app cache. The live database is never exposed.
+                check(snapshot.renameTo(file)) { tr("Не удалось подготовить файл копии", "Could not prepare the backup file") }
+                try {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.backups", file)
+                    WorkManager.getInstance(context).enqueue(
+                        OneTimeWorkRequestBuilder<ShareCleanupWorker>().setInitialDelay(1, TimeUnit.DAYS).build()
+                    )
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "application/octet-stream"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        clipData = ClipData.newRawUri(file.name, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        session.history.add(BackupAction.SHARE, BackupPlace.ANDROID, file.length(), file.extension == "mydiary")
+                    }
+                } catch (e: Exception) { file.delete(); throw e }
+            } finally { snapshot.delete() }
+        }
     }
 }
 

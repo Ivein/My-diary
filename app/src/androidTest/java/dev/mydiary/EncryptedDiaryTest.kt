@@ -518,6 +518,27 @@ class EncryptedDiaryTest {
         Unit
     }
 
+    @Test fun backupHistoryRoundTrip() = runBlocking {
+        session.history.clear()
+        session.unlock("123456".toCharArray(), "123456".toCharArray())
+        val files = dev.mydiary.data.export.DiaryFiles(context, session)
+        val file = File(context.cacheDir, "history-test.db")
+        val uri = android.net.Uri.fromFile(file)
+        try {
+            files.export(uri, dev.mydiary.data.export.ExportFormat.BACKUP)
+            check(runCatching { files.restore(uri, "4321".toCharArray(), true) }.isFailure)
+            files.restore(uri, "123456".toCharArray(), true)
+            val events = BackupHistory(context).recent.value
+            check(events.map { it.action } == listOf(BackupAction.VERIFY, BackupAction.VERIFY, BackupAction.SAVE))
+            check(events[0].failure == null && events[1].failure != null)
+            check(events.last().saved && events.last().bytes == file.length())
+            repeat(51) { session.history.add(BackupAction.AUTO, BackupPlace.LOCAL, it.toLong()) }
+            check(BackupHistory(context).recent.value.map { it.bytes } == (50L downTo 1L).toList())
+            session.history.clear()
+            check(BackupHistory(context).recent.value.isEmpty() && file.length() > 0)
+        } finally { file.delete() }
+    }
+
     @Test fun reviewBeforeReplacingDiary() = runBlocking {
         fun pin() = "432156".toCharArray()
         fun password() = "backup test pass".toCharArray()
@@ -947,6 +968,7 @@ class EncryptedDiaryTest {
         try {
             center.backup(Destination.DAV)
             val copy = center.list(Destination.DAV).single()
+            check(!center.enhanced(Destination.DAV, copy))
             center.keep(Destination.DAV, 3)
             check(center.useCopy(Destination.DAV, copy, "123456".toCharArray(), charArrayOf(), true) == 1)
             center.backup(Destination.DAV)

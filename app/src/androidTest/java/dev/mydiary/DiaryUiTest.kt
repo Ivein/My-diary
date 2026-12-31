@@ -632,8 +632,13 @@ class DiaryUiTest {
             waitText("Отправить в облако")
             if (!BuildConfig.HAS_DRIVE) compose.onNodeWithText("Google Drive", substring = true).assertDoesNotExist()
             compose.onNodeWithText("Сохранить зашифрованную копию").performScrollTo().assertIsEnabled()
-            compose.onNodeWithText("Выбрать облачную папку").performScrollTo().assertIsEnabled()
             compose.onNodeWithText("Восстановить из файла").performScrollTo().assertIsEnabled()
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Облачная папка"))
+            compose.onNodeWithText("Облачная папка").performClick()
+            compose.onNodeWithText("Выбрать облачную папку").performScrollTo().assertIsEnabled()
+            compose.onNodeWithText("Облачная папка").performScrollTo().performClick()
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("WebDAV"))
+            compose.onNodeWithText("WebDAV").performClick()
             compose.onNodeWithText("Подключить WebDAV").performScrollTo().performClick()
             waitText("Пароль приложения")
             return
@@ -923,6 +928,9 @@ class DiaryUiTest {
             menuItem("Настройки")
             settingsPage("Резервные копии")
             val cloud = InstrumentationRegistry.getArguments().getString("cloud") == "true"
+            val folder = if (cloud) "Облачная папка" else "Папка на устройстве"
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(folder))
+            compose.onNodeWithText(folder).performClick()
             compose.onNodeWithText(if (cloud) "Выбрать облачную папку" else "Выбрать папку").performScrollTo().performClick()
             // Select a disposable directory in Android's system picker during this optional test.
             compose.waitUntil(120000) { runCatching { compose.onAllNodesWithText("Открыть дневник").fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false) }
@@ -935,7 +943,7 @@ class DiaryUiTest {
             if (compose.onAllNodesWithText("Оформление").fetchSemanticsNodes().isNotEmpty()) settingsPage("Резервные копии")
             waitText("Создать копию сейчас")
             compose.onNodeWithText("Создать копию сейчас").performScrollTo().performClick()
-            waitText("Копия сохранена и проверена")
+            waitText("Копия сохранена. Контрольная сумма совпала")
             compose.onNodeWithText("Проверить или восстановить").performScrollTo().performClick()
             compose.waitUntil(10000) { compose.onAllNodes(hasText(" · ", substring = true) and hasClickAction() and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasText(" · ", substring = true) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
@@ -965,6 +973,12 @@ class DiaryUiTest {
             settingsPage("Резервные копии")
             waitText("Подключить WebDAV")
             screenshot("v16-backups")
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Облачная папка"))
+            compose.onNodeWithText("Облачная папка").performClick()
+            compose.onNodeWithText("Выбрать облачную папку").performScrollTo().assertIsEnabled()
+            compose.onNodeWithText("Облачная папка").performScrollTo().performClick()
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("WebDAV"))
+            compose.onNodeWithText("WebDAV").performClick()
             compose.onNodeWithText("Подключить WebDAV").performScrollTo().performClick()
             waitText("Пароль приложения")
             return

@@ -282,7 +282,7 @@ import java.util.UUID
                         }) { Text(tr("К восстановлению", "Review and restore")) }
                     }, dismissButton = { TextButton(enabled = !state.busy, onClick = { source = null; backupPin = "" }) { Text(tr("Отмена", "Cancel")) } })
             }
-            if (showRestore && (!vm.setup || unlocked)) RestoreDialog(state, legacy = { driveAction("legacy") }, checkCopy = vm::checkDrive, dismiss = { showRestore = false }, reload = { driveAction("restore") }, restore = vm::restore)
+            if (showRestore && (!vm.setup || unlocked)) RestoreDialog(state, detect = vm::enhanced, legacy = { driveAction("legacy") }, checkCopy = vm::checkDrive, dismiss = { showRestore = false }, reload = { driveAction("restore") }, restore = vm::restore)
             val review = state.review
             if (review != null && (unlocked || !vm.setup)) RestoreReview(review, vm::decideRestore)
             else if (((state.busy || state.export != null || state.transfer != null) && unlocked && !showRestore) || (state.step != null && (unlocked || !vm.setup))) Dialog(onDismissRequest = {}) {
