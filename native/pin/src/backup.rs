@@ -16,7 +16,8 @@ use std::{
 use zeroize::Zeroizing;
 
 const MAGIC: &[u8; 8] = b"MYDIARY\x01";
-const MAX: u64 = 512 * 1024 * 1024;
+// Keep record numbers within the STREAM-BE32 range even on 32-bit phones.
+const MAX: u64 = (u32::MAX as u64) * CHUNK as u64;
 const CHUNK: usize = 256 * 1024;
 const HEADER: usize = 8 + 16 + 19 + 8;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -43,6 +44,7 @@ fn process(
     size: u64,
     material: &[u8],
     seal: bool,
+    mut tick: impl FnMut(u64, u64) -> bool,
 ) -> Result<()> {
     let mut header = [0u8; HEADER];
     let derived;
@@ -70,17 +72,21 @@ fn process(
         derived = derive(material, &header[8..24])?;
         &derived[..]
     };
-    let mut left = u64::from_be_bytes(header[43..].try_into()?) as usize;
+    let length = u64::from_be_bytes(header[43..].try_into()?);
+    let mut left = length;
     let mut buf = Zeroizing::new(Vec::with_capacity(CHUNK + 16));
     // Plaintext here is itself a SQLCipher file. No journal text is decoded.
     macro_rules! transfer {
         ($stream:ty,$extra:expr,$next:ident,$last:ident) => {{
             let mut stream = <$stream>::new(key.into(), (&header[24..43]).into());
             loop {
-                let n = left.min(CHUNK);
+                if !tick(length - left, length) {
+                    return Err("cancelled".into());
+                }
+                let n = left.min(CHUNK as u64) as usize;
                 buf.resize(n + $extra, 0);
                 src.read_exact(&mut buf)?;
-                left -= n;
+                left -= n as u64;
                 if left == 0 {
                     stream
                         .$last(&header, &mut *buf)
@@ -114,6 +120,9 @@ fn process(
         )
     }
     dst.flush()?;
+    if !tick(length, length) {
+        return Err("cancelled".into());
+    }
     Ok(())
 }
 
@@ -141,13 +150,23 @@ pub extern "system" fn Java_dev_mydiary_data_local_BackupCrypto_transform(
     output: JString,
     secret: JByteArray,
     seal: jboolean,
+    meter: JObject,
 ) -> jboolean {
     let result = (|| -> Result<()> {
         let src = File::open(String::from(env.get_string(&input)?))?;
         let size = src.metadata()?.len();
         let dst = File::create(String::from(env.get_string(&output)?))?;
         let secret = Zeroizing::new(env.convert_byte_array(secret)?);
-        process(src, &dst, size, &secret, seal != 0)?;
+        process(src, &dst, size, &secret, seal != 0, |done, total| {
+            env.call_method(
+                &meter,
+                "tick",
+                "(JJ)Z",
+                &[(done as i64).into(), (total as i64).into()],
+            )
+            .and_then(|v| v.z())
+            .unwrap_or(false)
+        })?;
         dst.sync_all()?;
         Ok(())
     })();
@@ -166,12 +185,15 @@ mod tests {
             let input = vec![17u8; size];
             let seal = || {
                 let mut dst = Vec::new();
-                process(&input[..], &mut dst, size as u64, &profile, true).unwrap();
+                process(&input[..], &mut dst, size as u64, &profile, true, |_, _| {
+                    true
+                })
+                .unwrap();
                 dst
             };
             let open = |bytes: &[u8], pw: &[u8]| {
                 let mut dst = Vec::new();
-                process(bytes, &mut dst, bytes.len() as u64, pw, false).map(|_| dst)
+                process(bytes, &mut dst, bytes.len() as u64, pw, false, |_, _| true).map(|_| dst)
             };
             let mut file = seal();
             assert_ne!(file, seal());
@@ -192,5 +214,79 @@ mod tests {
                 assert!(open(&file, pass).is_err());
             }
         }
+    }
+
+    #[test]
+    #[ignore = "needs 5.1 GiB free"]
+    fn multi_gib_roundtrip() -> Result<()> {
+        use std::io::{self, Seek};
+        struct Pattern(u64);
+        fn byte(i: u64) -> u8 {
+            (i ^ (i >> 18) ^ (i >> 32)) as u8
+        }
+        impl Read for Pattern {
+            fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+                let n = b.len().min(self.0.min(CHUNK as u64) as usize);
+                for (i, v) in b[..n].iter_mut().enumerate() {
+                    *v = byte(self.0 - i as u64);
+                }
+                self.0 -= n as u64;
+                Ok(n)
+            }
+        }
+        impl Write for Pattern {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                assert!(self.0 >= b.len() as u64);
+                for (i, v) in b.iter().enumerate() {
+                    assert_eq!(*v, byte(self.0 - i as u64));
+                }
+                self.0 -= b.len() as u64;
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let pass = b"synthetic load test";
+        let mut profile = vec![9; 16];
+        profile.extend_from_slice(&*derive(pass, &profile)?);
+        let path = std::env::temp_dir().join(format!("diary-load-{}", std::process::id()));
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        std::fs::remove_file(path)?;
+        for mib in [100u64, 500, 1024, 3072, 5120] {
+            let size = mib * 1024 * 1024;
+            let start = std::time::Instant::now();
+            file.rewind()?;
+            file.set_len(0)?;
+            process(Pattern(size), &mut file, size, &profile, true, |_, _| true)?;
+            file.sync_all()?;
+            let encrypted = file.stream_position()?;
+            let sealed = start.elapsed();
+            file.rewind()?;
+            let mut expected = Pattern(size);
+            let mut last = 0;
+            process(
+                &mut file,
+                &mut expected,
+                encrypted,
+                pass,
+                false,
+                |done, total| {
+                    assert!(done >= last && done <= total && total == size);
+                    last = done;
+                    true
+                },
+            )?;
+            assert_eq!((expected.0, last), (0, size));
+            println!(
+                "{mib} MiB seal {sealed:?} restore+compare {:?} bytes {encrypted}",
+                start.elapsed() - sealed
+            );
+        }
+        Ok(())
     }
 }

@@ -11,6 +11,7 @@ class CopyStoreTest {
         assertNotNull(CopyNames.parse(files.first().name.removeSuffix(".db") + ".mydiary", "new"))
         val foreign = files.first().copy(owner = "000000000000", id = "other")
         assertEquals(files.take(3).reversed(), CopyNames.expired(files + foreign + files.last(), owner, 3))
+        assertEquals(listOf(files[1]), CopyNames.expired(files, owner, 3, setOf(files[0].name, files[2].name)))
         assertNull(CopyNames.parse("../" + files.first().name, "bad"))
         assertNull(CopyNames.parse("diary.db", "bad"))
     }

@@ -23,6 +23,13 @@ class KeyVault @Inject constructor(@ApplicationContext context: Context) {
     val protectedBackups get() = prefs.contains(BACKUP)
     internal fun removeBackupKey() {
         check(prefs.edit().remove(BACKUP).commit())
+        dropBackupAlias()
+    }
+    internal fun backupKeyLost() = protectedBackups && runCatching {
+        val data = requireNotNull(read(BACKUP))
+        try { data.size != 48 } finally { data.fill(0) }
+    }.getOrDefault(true)
+    internal fun dropBackupAlias() {
         if (store.containsAlias("diary.backups")) store.deleteEntry("diary.backups")
     }
     private fun storageKey(name: String) = key(if (name == BACKUP) "diary.backups" else "diary.metadata")
@@ -99,7 +106,7 @@ class KeyVault @Inject constructor(@ApplicationContext context: Context) {
             prefs.edit().remove("failures").remove("blockedUntil").remove("lockBoot").remove("lockElapsed").commit()
         }
     }
-    fun clearPinMetadata() { removePattern(); resetAttempts(); forgetSync(); prefs.edit().remove("verifier").remove("salt").commit(); disableBiometric() }
+    fun clearPinMetadata() { removePattern(); resetAttempts(); forgetSync(); check(prefs.edit().remove("verifier").remove("salt").remove("biometric").commit()); disableBiometric() }
     var failedAttempts: Int
         get() = prefs.getInt("failures", 0)
         set(value) { prefs.edit().putInt("failures", value).commit() }

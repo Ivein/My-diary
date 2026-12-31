@@ -1,0 +1,1 @@
+Removed the 512 MiB backup cap. Added progress and cancellation, rollback after interrupted restore, and PIN-confirmed replacement of unavailable keys. Pin backups in folders and WebDAV. Automatic cleanup preserves the last verified backup. Keep your old passwords.

@@ -58,6 +58,10 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
     private val checkpointed = mutableSetOf<String>()
     private val pending = ConcurrentHashMap<String, Entry>()
     private val file get() = context.getDatabasePath("diary.db")
+    init {
+        RestoreJournal(file).recover()
+        context.deleteDatabase("restore-check.db")
+    }
     override val isSetup get() = file.exists() && file.length() > 0
     private fun salt(file: File) = FileInputStream(file).use { input ->
         ByteArray(16).also { require(input.read(it) == 16) { tr("Повреждённый файл", "Damaged file") } }
@@ -105,7 +109,8 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
                 var opened: DiaryDatabase? = null
                 try {
                     val check = PinCrypto.verifier(derived)
-                    val saved = metadata.await().getOrThrow()
+                    // SQLCipher checks the PIN even if the metadata alias was lost.
+                    val saved = metadata.await().getOrNull()
                     if (!creating && saved != null && !MessageDigest.isEqual(saved, check)) error("invalid")
                     val verified = SystemClock.elapsedRealtime()
                     val db = open("diary.db", raw)
@@ -248,6 +253,28 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
         } finally { context.deleteDatabase(name) }
     }
 
+    suspend fun repairBackupKey(pin: CharArray, replacement: CharArray) {
+        try {
+            withContext(Dispatchers.IO) {
+                gate.withLock {
+                    vault.checkAccess()
+                    val raw = requireNotNull(rawKey)
+                    val salt = salt(file)
+                    val key = PinCrypto.derive(pin, salt)
+                    val test = try { PinCrypto.rawPassword(key, salt) } finally { key.fill(0) }
+                    val match = try { MessageDigest.isEqual(raw, test) } finally { test.fill(0) }
+                    if (!match) {
+                        vault.failed()
+                        error(tr("Не удалось подтвердить вход", "Could not verify your identity"))
+                    }
+                    check(vault.backupKeyLost())
+                    vault.resetAttempts()
+                    BackupCrypto.configure(vault, charArrayOf(), replacement, repair = true)
+                }
+            }
+        } finally { pin.fill(0.toChar()); replacement.fill(0.toChar()) }
+    }
+
     suspend fun configureBackups(old: CharArray, replacement: CharArray?) {
         try {
             withContext(Dispatchers.IO) {
@@ -264,13 +291,17 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
             val db = _database.value
             if (db != null) { flush(db); appearance.store(db) }
             check(file.exists()) { tr("Сначала создайте дневник", "Create a diary first") }
-            require(file.length() in 4096L..(512L * 1024 * 1024)) { tr("Размер копии вне допустимого диапазона (до 512 МБ)", "Invalid backup size (maximum 512 MB)") }
+            require(file.length() in 4096L..BackupCrypto.MAX_DB)
             check(!File(file.path + "-journal").let { it.exists() && it.length() > 0 }) { tr("Сначала откройте дневник для завершения записи", "Open your diary to finish saving") }
             // TRUNCATE journal + all writers behind gate: never upload an incomplete WAL snapshot.
             val protect = vault.protectedBackups
+            requireSpace(context.cacheDir, if (protect) BackupCrypto.encodedLength(file.length()) else file.length())
             val snapshot = File.createTempFile("diary-snapshot-", if (protect) ".mydiary" else ".db", context.cacheDir)
             try {
-                if (protect) BackupCrypto.encrypt(vault, file, snapshot) else file.copyTo(snapshot, overwrite = true)
+                if (protect) BackupCrypto.encrypt(vault, file, snapshot) else {
+                    val meter = BackupMeter.stage(tr("Создание копии", "Creating backup"))
+                    file.inputStream().use { input -> snapshot.outputStream().use { meter.copy(input, it, file.length()) } }
+                }
                 snapshot
             } catch (e: Throwable) { snapshot.delete(); throw e }
         }
@@ -281,11 +312,6 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
 
     suspend fun verify(candidate: File, pin: CharArray, secret: CharArray = charArrayOf()) =
         processCopy(candidate, pin, false, secret)
-
-    private fun atomicReplace(source: File, destination: File) {
-        java.nio.file.Files.move(source.toPath(), destination.toPath(),
-            java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
-    }
 
     // The input is always a disposable file, never the source selected by the user.
     private suspend fun processCopy(candidate: File, pin: CharArray, installCopy: Boolean, secret: CharArray): Int =
@@ -299,13 +325,14 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
             try {
                 context.deleteDatabase("restore-check.db")
                 target.parentFile?.mkdirs()
-                if (requireNotNull(target.parentFile).usableSpace < candidate.length())
+                if (requireNotNull(target.parentFile).usableSpace < candidate.length() + 8388608L)
                     throw android.system.ErrnoException("restore", android.system.OsConstants.ENOSPC)
                 BackupCrypto.unpack(candidate, target, secret)
                 val salt = salt(target)
                 val key = PinCrypto.derive(pin, salt)
                 val raw = try { PinCrypto.rawPassword(key, salt) } finally { key.fill(0) }
                 password = raw
+                val checking = BackupMeter.stage(tr("Проверка базы", "Checking database"))
                 val checked = open("restore-check.db", raw)
                 val count: Int
                 val settings: org.json.JSONObject?
@@ -316,44 +343,39 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
                     settings = checked.entries().appearance()?.let { org.json.JSONObject(it) }
                     count = checked.entries().countActive()
                 } finally { checked.close() }
+                checking.checkActive()
                 if (!installCopy) return@withLock count
                 _database.value?.let { flush(it) }
                 java.io.RandomAccessFile(target, "rw").use { it.fd.sync() }
-                val previous = File(file.parentFile, "diary.rollback.db")
-                val hadOriginal = file.exists()
-                // Writers are behind the gate. Prepare and sync the rollback copy while the diary is open.
-                java.nio.file.Files.deleteIfExists(previous.toPath())
+                val journal = RestoreJournal(file)
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                BackupMeter.stage(tr("Установка копии", "Installing backup")).finish()
+                val old = _database.value
+                _database.value = null
+                old?.close()
+                rawKey?.fill(0)
+                rawKey = null
+                // Clear old credentials durably before switching databases.
+                // SQLCipher can still verify the original PIN after a rollback.
+                vault.clearPinMetadata()
+                val jobs = context.getSharedPreferences("copy-center", Context.MODE_PRIVATE).edit()
+                dev.mydiary.data.remote.Destination.entries.forEach { jobs.remove("auto$it") }
+                check(jobs.commit())
+                check(context.getSharedPreferences("backup-settings", Context.MODE_PRIVATE)
+                    .edit().putBoolean("automatic", false).commit())
                 try {
-                    if (hadOriginal) {
-                        if (file.usableSpace < file.length())
-                            throw android.system.ErrnoException("rollback", android.system.OsConstants.ENOSPC)
-                        file.copyTo(previous)
-                        java.io.RandomAccessFile(previous, "rw").use { it.fd.sync() }
-                    }
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    val old = _database.value
-                    _database.value = null
-                    old?.close()
-                    rawKey?.fill(0)
-                    rawKey = null
-                    atomicReplace(target, file)
-                    try {
-                        File(file.path + "-wal").delete()
-                        File(file.path + "-shm").delete()
-                        File(file.path + "-journal").delete()
-                        vault.clearPinMetadata()
-                        settings?.let { appearance.apply(it) }
-                    } catch (e: Exception) {
-                        if (hadOriginal) atomicReplace(previous, file) else context.deleteDatabase("diary.db")
-                        throw e
-                    }
-                    pending.clear()
-                    checkpointed.clear()
-                    timing.value = null
-                } finally {
-                    if (target.exists() || !hadOriginal) previous.delete()
+                    journal.prepare()
+                    journal.install(target)
+                    open("diary.db", raw).close()
+                    journal.commit()
+                } catch (failure: Throwable) {
+                    journal.recover()
+                    throw failure
                 }
-                previous.delete()
+                pending.clear()
+                checkpointed.clear()
+                timing.value = null
+                settings?.let { appearance.apply(it) }
                 count
             } catch (e: CancellationException) {
                 throw e

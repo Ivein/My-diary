@@ -434,6 +434,90 @@ class EncryptedDiaryTest {
         Unit
     }
 
+    @Test fun interruptedInstallReturnsToOriginal() = runBlocking {
+        session.unlock("123456".toCharArray(), "123456".toCharArray())
+        repo.save(Entry("original", "Original", "Before crash", 1000L))
+        session.lock()
+        val live = context.getDatabasePath("diary.db")
+        for (swapped in listOf(false, true)) {
+            val journal = RestoreJournal(live)
+            session.vault.clearPinMetadata()
+            journal.prepare()
+            if (swapped) journal.install(context.getDatabasePath("restore-check.db").apply { writeBytes(ByteArray(4096)) })
+            session = DiarySession(context, KeyVault(context))
+            repo = DiaryRepositoryImpl(session)
+            session.unlock("123456".toCharArray())
+            check(repo.get("original")?.body == "Before crash")
+            session.lock()
+        }
+    }
+
+    @Test fun missingBackupKeyRequiresPin() = runBlocking {
+        session.unlock("123456".toCharArray(), "123456".toCharArray())
+        session.configureBackups(charArrayOf(), "first passphrase".toCharArray())
+        val first = session.snapshot()
+        session.vault.dropBackupAlias()
+        check(session.vault.backupKeyLost())
+        check(runCatching { session.snapshot() }.isFailure)
+        check(runCatching { session.repairBackupKey("111111".toCharArray(), "new passphrase".toCharArray()) }.isFailure)
+        check(session.vault.backupKeyLost())
+        session.repairBackupKey("123456".toCharArray(), "new passphrase".toCharArray())
+        check(!session.vault.backupKeyLost())
+        check(session.verify(first, "123456".toCharArray(), "first passphrase".toCharArray()) == 0)
+        check(session.verify(session.snapshot(), "123456".toCharArray(), "new passphrase".toCharArray()) == 0)
+    }
+
+    @Test fun backupProgressAndCancellation() = runBlocking {
+        session.unlock("123456".toCharArray(), "123456".toCharArray())
+        session.configureBackups(charArrayOf(), "first passphrase".toCharArray())
+        lateinit var meter: BackupMeter
+        meter = BackupMeter { if (it.total > 0) meter.cancel() }
+        val cancel = runCatching { BackupMeter.run(meter) { session.snapshot().delete() } }
+        check(cancel.exceptionOrNull() is CancellationException)
+        val steps = mutableListOf<BackupStep>()
+        val files = dev.mydiary.data.export.DiaryFiles(context, session)
+        val file = File(context.cacheDir, "test-progress.mydiary")
+        try {
+            val uri = android.net.Uri.fromFile(file)
+            BackupMeter.run(BackupMeter { steps.add(it) }) {
+                files.export(uri, dev.mydiary.data.export.ExportFormat.BACKUP)
+                check(files.restore(uri, "123456".toCharArray(), true, "first passphrase".toCharArray()) == 0)
+            }
+            check(steps.filter { it.done == it.total && it.total > 0 }.map { it.stage }.distinct().size >= 4)
+        } finally { file.delete() }
+    }
+
+    @Test fun largeProtectedSqlCipherFile() = runBlocking {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("largeBackup") == "true")
+        session.unlock("123456".toCharArray(), "123456".toCharArray())
+        repo.save(Entry("large", "Stress", "Intact", 12345L))
+        session.configureBackups(charArrayOf(), "test passphrase".toCharArray())
+        val db = requireNotNull(session.database.value)
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                val sql = db.openHelper.writableDatabase
+                sql.execSQL("CREATE TABLE load_test (payload BLOB)")
+                repeat(520) { sql.execSQL("INSERT INTO load_test VALUES(zeroblob(1048576))") }
+            }
+        }
+        val start = android.os.SystemClock.elapsedRealtime()
+        val copy = session.snapshot()
+        val size = copy.length()
+        check(size > 512L * 1024 * 1024)
+        val sealed = android.os.SystemClock.elapsedRealtime()
+        session.lock()
+        session.restore(copy, "123456".toCharArray(), "test passphrase".toCharArray())
+        session.unlock("123456".toCharArray())
+        check(repo.get("large")?.body == "Intact")
+        withContext(Dispatchers.IO) {
+            requireNotNull(session.database.value).openHelper.writableDatabase.query("SELECT sum(length(payload)) FROM load_test").use {
+                check(it.moveToFirst() && it.getLong(0) == 520L * 1048576)
+            }
+        }
+        android.util.Log.i("DiaryLoad", "bytes=$size sealMs=${sealed-start} restoreMs=${android.os.SystemClock.elapsedRealtime()-sealed}")
+        Unit
+    }
+
     @Test fun portableProtectedBackup() = runBlocking {
         fun pin() = "123456".toCharArray()
         fun password() = "снежный декабрь 🔐".toCharArray()
@@ -815,6 +899,7 @@ class EncryptedDiaryTest {
                     response.code(201)
                 }
                 "GET" -> response.body(files.getValue(path).toResponseBody())
+                "DELETE" -> { files.remove(path); response.code(204) }
                 else -> error("Unexpected request")
             }
             response.build()
@@ -827,6 +912,17 @@ class EncryptedDiaryTest {
         try {
             center.backup(Destination.DAV)
             val copy = center.list(Destination.DAV).single()
+            center.keep(Destination.DAV, 3)
+            check(center.useCopy(Destination.DAV, copy, "123456".toCharArray(), charArrayOf(), true) == 1)
+            center.backup(Destination.DAV)
+            val pinned = center.list(Destination.DAV).first()
+            center.togglePin(Destination.DAV, pinned)
+            repeat(5) { center.backup(Destination.DAV) }
+            val kept = center.list(Destination.DAV)
+            check(kept.size == 5 && pinned in kept && copy in kept)
+            center.togglePin(Destination.DAV, pinned)
+            center.backup(Destination.DAV)
+            check(pinned !in center.list(Destination.DAV))
             val file = center.download(Destination.DAV, copy)
             repo.save(entry.copy(body = "edited"))
             session.restore(file, "123456".toCharArray())

@@ -109,7 +109,7 @@ import dev.mydiary.presentation.ui.components.dateLabel
                     SettingsPage.REMINDERS -> SettingsCard(tr("Ежедневное напоминание", "Daily reminder")) { ReminderSettings() }
                     SettingsPage.SYNC -> SyncControls(state, app) { browse(Destination.DAV) }
                     SettingsPage.BACKUP -> {
-                        BackupProtection(state.protectedBackups, state.busy, app::configureBackups)
+                        BackupProtection(state.protectedBackups, state.busy, app::configureBackups, state.lostKey, app::repairBackups)
                         val activity = androidx.activity.compose.LocalActivity.current
                         val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
                         SettingsCard(tr("Облако через Android", "Cloud sharing via Android")) {

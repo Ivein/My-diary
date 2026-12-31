@@ -245,10 +245,10 @@ import java.util.UUID
                     }, dismissButton = { TextButton(enabled = !state.busy, onClick = { source = null; backupPin = "" }) { Text(tr("Отмена", "Cancel")) } })
             }
             if (showRestore && (!vm.setup || unlocked)) RestoreDialog(state, legacy = { driveAction("legacy") }, checkCopy = vm::checkDrive, dismiss = { showRestore = false }, reload = { driveAction("restore") }, restore = vm::restore)
-            if ((state.busy || state.export != null || state.transfer != null) && unlocked && !showRestore) Dialog(onDismissRequest = {}) {
+            if (((state.busy || state.export != null || state.transfer != null) && unlocked && !showRestore) || (state.step != null && (unlocked || !vm.setup))) Dialog(onDismissRequest = {}) {
                 val export = state.export
                 val transfer = state.transfer
-                val keepAwake = export != null || transfer != null
+                val keepAwake = (export != null && state.step == null) || transfer != null
                 val view = androidx.compose.ui.platform.LocalView.current
                 DisposableEffect(view, keepAwake) {
                     val original = view.keepScreenOn
@@ -257,7 +257,20 @@ import java.util.UUID
                 }
                 Surface(shape = MaterialTheme.shapes.large) {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (transfer != null) {
+                        val step = state.step
+                        if (step != null) {
+                            Text(step.stage, style = MaterialTheme.typography.titleMedium)
+                            fun size(bytes: Long) = "%.1f".format(bytes / 1048576.0)
+                            if (step.total > 0) {
+                                val fraction = (step.done.toDouble() / step.total).coerceIn(0.0, 1.0)
+                                LinearProgressIndicator(progress = { fraction.toFloat() }, modifier = Modifier.fillMaxWidth())
+                                Text("${size(step.done)} / ${size(step.total)} " + tr("МиБ", "MiB") + " · ${(fraction * 100).toInt()}%")
+                            } else {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (step.done > 0) Text(size(step.done) + tr(" МиБ", " MiB"))
+                            }
+                            if (step.cancellable) TextButton(vm::cancelBackup) { Text(tr("Отмена", "Cancel")) }
+                        } else if (transfer != null) {
                             Text(tr("Импорт из My Diary", "Import from My Diary"), style = MaterialTheme.typography.titleMedium)
                             Text(transfer.stage)
                             val total = transfer.total

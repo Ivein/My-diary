@@ -13,7 +13,7 @@ internal class NativeExport : Closeable {
     private var handle: Long = 0
     private external fun start()
     external fun encode(kind: String, data: ByteArray): ByteArray
-    external fun copyBackup(source: Int, target: Int)
+    external fun copyBackup(source: Int, target: Int, meter: dev.mydiary.data.local.BackupMeter)
     external override fun close()
 
     init { start() }

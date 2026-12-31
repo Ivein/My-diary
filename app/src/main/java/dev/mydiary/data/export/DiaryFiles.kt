@@ -1,6 +1,7 @@
 package dev.mydiary.data.export
 
 import dev.mydiary.tr
+import dev.mydiary.data.local.BackupMeter
 
 import android.content.Context
 import android.graphics.Typeface
@@ -47,7 +48,9 @@ class DiaryFiles @Inject constructor(@ApplicationContext private val context: Co
                     try {
                         ParcelFileDescriptor.open(snapshot, ParcelFileDescriptor.MODE_READ_ONLY).use { source ->
                             requireNotNull(resolver.openFileDescriptor(uri, mode)).use { target ->
-                                engine.copyBackup(source.fd, target.fd)
+                                val meter = BackupMeter.stage(tr("Запись файла", "Writing file"))
+                                try { engine.copyBackup(source.fd, target.fd, meter) }
+                                finally { meter.checkActive() }
                             }
                         }
                     } finally { snapshot.delete() }
@@ -106,16 +109,15 @@ class DiaryFiles @Inject constructor(@ApplicationContext private val context: Co
         try {
             requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
                 temp.outputStream().use { out ->
-                    val buffer = ByteArray(65536)
-                    var total = 0L
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n == -1) break
-                        total += n
-                        require(total <= dev.mydiary.data.local.BackupCrypto.MAX_BYTES) { tr("Размер копии превышает 512 МБ", "Backup exceeds 512 MB") }
-                        out.write(buffer, 0, n)
+                    val length = (input as? java.io.FileInputStream)?.let {
+                        runCatching { it.channel.size() }.getOrNull()
+                    } ?: 0L
+                    if (length > 0) {
+                        require(length <= dev.mydiary.data.local.BackupCrypto.MAX_BYTES)
+                        dev.mydiary.data.local.requireSpace(context.cacheDir, length * 2)
                     }
-                    require(total >= 4096) { tr("Файл резервной копии повреждён", "Damaged backup file") }
+                    BackupMeter.stage(tr("Чтение копии", "Reading backup")).copy(input, out, length, context.cacheDir)
+                    require(temp.length() >= 4096) { tr("Файл резервной копии повреждён", "Damaged backup file") }
                 }
             }
             if (verifyOnly) session.verify(temp, pin, secret) else { session.restore(temp, pin, secret); 0 }

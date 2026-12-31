@@ -7,7 +7,7 @@ use jni::{
 use lopdf::{Document, Object, Writer};
 use std::{
     fs::File,
-    io::{self, Write},
+    io::{self, Read, Write},
     os::fd::BorrowedFd,
     ptr,
 };
@@ -214,13 +214,34 @@ pub extern "system" fn Java_dev_mydiary_data_export_NativeExport_copyBackup(
     _obj: JObject,
     source: i32,
     target: i32,
+    meter: JObject,
 ) {
     // ParcelFileDescriptor owns both descriptors through this synchronous call.
-    let copy = || -> io::Result<()> {
+    let mut copy = || -> io::Result<()> {
         let mut input = File::from(unsafe { BorrowedFd::borrow_raw(source) }.try_clone_to_owned()?);
         let mut output =
             File::from(unsafe { BorrowedFd::borrow_raw(target) }.try_clone_to_owned()?);
-        io::copy(&mut input, &mut output)?;
+        let total = input.metadata()?.len() as i64;
+        let mut done = 0i64;
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            if !env
+                .call_method(&meter, "tick", "(JJ)Z", &[done.into(), total.into()])
+                .and_then(|v| v.z())
+                .unwrap_or(false)
+            {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let n = input.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            output.write_all(&buf[..n])?;
+            done += n as i64;
+        }
+        if done != total {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
         output.flush()
     };
     if copy().is_err() {

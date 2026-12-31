@@ -9,11 +9,13 @@ import java.security.MessageDigest
 /** v1 wraps the intact SQLCipher database. Only the wrapped profile lives on this device. */
 @Keep
 internal object BackupCrypto {
-    const val MAX_BYTES = 512L * 1024 * 1024 + 51 + 2048 * 16
+    const val MAX_DB = 0xffff_ffffL * 262144L
+    const val MAX_BYTES = MAX_DB + 51 + 0xffff_ffffL * 16
+    fun encodedLength(size: Long) = size + 51 + ((size + 262143) / 262144) * 16
     private val magic = "MYDIARY".toByteArray(Charsets.US_ASCII)
     init { System.loadLibrary("diarypin") }
     private external fun deriveKey(password: ByteArray, salt: ByteArray): ByteArray?
-    private external fun transform(input: String, output: String, secret: ByteArray, seal: Boolean): Boolean
+    private external fun transform(input: String, output: String, secret: ByteArray, seal: Boolean, meter: BackupMeter): Boolean
 
     private inline fun <T> withPassword(chars: CharArray, block: (ByteArray) -> T): T {
         try {
@@ -31,8 +33,8 @@ internal object BackupCrypto {
         try { salt + key } finally { key.fill(0) }
     }
 
-    fun configure(vault: KeyVault, old: CharArray, replacement: CharArray?) {
-        if (vault.protectedBackups) {
+    fun configure(vault: KeyVault, old: CharArray, replacement: CharArray?, repair: Boolean = false) {
+        if (vault.protectedBackups && !repair) {
             val saved = requireNotNull(vault.read(KeyVault.BACKUP))
             try {
                 val candidate = profile(old, saved.copyOf(16))
@@ -46,15 +48,23 @@ internal object BackupCrypto {
         } else {
             require(replacement.size in 12..256 && replacement.any { !it.isWhitespace() })
             val data = profile(replacement, PinCrypto.newSalt())
-            try { vault.seal(KeyVault.BACKUP, data) } finally { data.fill(0) }
+            try {
+                if (repair) vault.dropBackupAlias()
+                vault.seal(KeyVault.BACKUP, data)
+            } finally { data.fill(0) }
         }
     }
 
     fun encrypt(vault: KeyVault, source: File, output: File) {
         val data = checkNotNull(vault.read(KeyVault.BACKUP))
-        try { check(transform(source.path, output.path, data, true)) {
-            tr("Не удалось зашифровать копию. Проверьте свободное место.", "Cannot protect backup. Check available space.")
-        } } finally { data.fill(0) }
+        try {
+            val meter = BackupMeter.stage(tr("Шифрование", "Encrypting"))
+            val ok = transform(source.path, output.path, data, true, meter)
+            meter.checkActive()
+            check(ok) {
+                tr("Не удалось зашифровать копию. Проверьте свободное место.", "Cannot protect backup. Check available space.")
+            }
+        } finally { data.fill(0) }
     }
 
     fun unpack(source: File, target: File, secret: CharArray) {
@@ -62,10 +72,16 @@ internal object BackupCrypto {
         val prefix = ByteArray(magic.size)
         source.inputStream().use { java.io.DataInputStream(it).readFully(prefix) }
         if (prefix.contentEquals(magic)) {
-            withPassword(secret) { check(transform(source.path, target.path, it, false)) }
+            withPassword(secret) {
+                val meter = BackupMeter.stage(tr("Расшифровка", "Decrypting"))
+                val ok = transform(source.path, target.path, it, false, meter)
+                meter.checkActive()
+                check(ok)
+            }
         } else {
-            require(source.length() <= 512L * 1024 * 1024)
-            source.copyTo(target, true)
+            require(source.length() <= MAX_DB)
+            val meter = BackupMeter.stage(tr("Подготовка базы", "Preparing database"))
+            source.inputStream().use { input -> target.outputStream().use { meter.copy(input, it, source.length()) } }
         }
     }
 }

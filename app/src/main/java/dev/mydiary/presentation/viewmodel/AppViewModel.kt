@@ -1,6 +1,7 @@
 package dev.mydiary.presentation.viewmodel
 
 import dev.mydiary.tr
+import dev.mydiary.data.local.BackupMeter
 
 import android.net.Uri
 import dev.mydiary.data.remote.*
@@ -18,6 +19,10 @@ import javax.inject.Inject
 data class ExportProgress(val format: ExportFormat, val done: Int = 0, val total: Int? = null)
 
 data class AppState(
+    val step: dev.mydiary.data.local.BackupStep? = null,
+    val protectedNames: Set<String> = emptySet(),
+    val lastVerified: String? = null,
+    val lostKey: Boolean = false,
     val export: ExportProgress? = null,
     val transfer: ImportProgress? = null,
     val pattern: Boolean = false, val delaySeconds: Int = 0, val attempts: Int = 0,
@@ -34,6 +39,7 @@ data class AppState(
 
 @HiltViewModel
 class AppViewModel @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val session: SessionRepository, driveProvider: java.util.Optional<BackupRepository>,
     private val center: BackupCenter, private val local: DiarySession,
     private val repository: DiaryRepository, private val importer: ImportRepository, private val files: DiaryFiles
@@ -42,7 +48,8 @@ class AppViewModel @Inject constructor(
     private val _state = MutableStateFlow(AppState())
     val state = _state.asStateFlow()
     val pinTiming = session.pinTiming
-    val unlocked = session.unlocked.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    private val locking = MutableStateFlow(false)
+    val unlocked = session.unlocked.combine(locking) { open, closing -> open && !closing }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val setup get() = session.isSetup
     private var refreshJob: Job? = null
     private var countdown: Job? = null
@@ -76,14 +83,31 @@ class AppViewModel @Inject constructor(
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             val settings = withContext(Dispatchers.IO) {
-                AppState(protectedBackups = local.vault.protectedBackups, syncLinked = local.vault.syncLinked(), lastExchange = center.lastExchange(), stores = Destination.entries.associateWith(center::status), biometric = session.biometricEnabled, automatic = drive?.automatic == true,
+                AppState(lostKey = local.vault.backupKeyLost(), protectedBackups = local.vault.protectedBackups, syncLinked = local.vault.syncLinked(), lastExchange = center.lastExchange(), stores = Destination.entries.associateWith(center::status), biometric = session.biometricEnabled, automatic = drive?.automatic == true,
                     lastBackup = drive?.lastBackup ?: 0L, backupError = drive?.lastError, signedIn = drive?.signedIn() == true)
             }
-            _state.update { it.copy(protectedBackups = settings.protectedBackups, syncLinked = settings.syncLinked, lastExchange = settings.lastExchange, stores = settings.stores, biometric = settings.biometric, automatic = settings.automatic,
+            _state.update { it.copy(lostKey = settings.lostKey, protectedBackups = settings.protectedBackups, syncLinked = settings.syncLinked, lastExchange = settings.lastExchange, stores = settings.stores, biometric = settings.biometric, automatic = settings.automatic,
                 lastBackup = settings.lastBackup, backupError = settings.backupError, signedIn = settings.signedIn) }
         }
     }
     fun message(text: String?) { _state.update { it.copy(message = text) } }
+    private var activeMeter: BackupMeter? = null
+    fun cancelBackup() { activeMeter?.cancel() }
+
+    private suspend fun monitored(action: suspend () -> Unit) {
+        val meter = BackupMeter { step -> _state.update { it.copy(step = step) } }
+        activeMeter = meter
+        try {
+            dev.mydiary.data.local.BackupService.during(context) { BackupMeter.run(meter, action) }
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            message(tr("Операция отменена", "Operation cancelled"))
+        } finally {
+            activeMeter = null
+            _state.update { it.copy(step = null) }
+        }
+    }
+    private fun backupTask(block: suspend () -> Unit) = task { monitored(block) }
     private fun task(block: suspend () -> Unit) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, message = null) }
@@ -111,22 +135,30 @@ class AppViewModel @Inject constructor(
     fun authenticated(action: suspend () -> Unit) = task { action() }
     fun disableBiometric() { session.disableBiometric(); refresh() }
     fun lock() {
+        locking.value = true
         if (state.value.transfer == null) resetImport()
         _state.update { it.copy(backups = emptyList(), items = emptyList()) }
         // Closing the database must finish even when Activity destruction clears this ViewModel.
-        viewModelScope.launch(NonCancellable) { try { session.lock() } catch (e: Exception) { message(tr("Не удалось сохранить черновик. Освободите место и войдите снова.", "Could not save draft. Free up space and sign in again.")) } }
+        viewModelScope.launch(NonCancellable) { try { session.lock() } catch (e: Exception) { message(tr("Не удалось сохранить черновик. Освободите место и войдите снова.", "Could not save draft. Free up space and sign in again.")) } finally { locking.value = false } }
     }
     fun automatic(value: Boolean) { drive?.automatic = value; refresh() }
     fun loadAuthorizedBackups(load: suspend () -> List<DriveBackup>) = task {
         val backups = load(); _state.update { it.copy(backups = backups) }
         if (backups.isEmpty()) message(tr("Резервных копий пока нет", "No backups yet"))
     }
+    fun repairBackups(pin: String, password: String) = task {
+        try {
+            center.changeProtection { local.repairBackupKey(pin.toCharArray(), password.toCharArray()) }
+            message(tr("Новый ключ создан. Для старых копий сохраните прежний пароль.", "Key replaced. Keep the old password for earlier backups."))
+        } finally { if (local.vault.remainingMs() > 0) lock() }
+    }
+
     fun configureBackups(current: String, replacement: String?) = task {
-        local.configureBackups(current.toCharArray(), replacement?.toCharArray())
+        center.changeProtection { local.configureBackups(current.toCharArray(), replacement?.toCharArray()) }
         message(tr("Защита новых копий обновлена", "Protection updated for future backups"))
     }
 
-    fun restore(backup: DriveBackup, pin: String, secret: String) = task {
+    fun restore(backup: DriveBackup, pin: String, secret: String) = backupTask {
         local.restore(requireNotNull(drive).download(backup), pin.toCharArray(), secret.toCharArray())
         restored()
     }
@@ -194,10 +226,13 @@ class AppViewModel @Inject constructor(
         _state.update { it.copy(export = ExportProgress(format), message = null) }
         viewModelScope.launch {
             try {
-                files.export(uri, format) { done, total ->
-                    _state.update { it.copy(export = ExportProgress(format, done, total)) }
+                suspend fun write() {
+                    files.export(uri, format) { done, total ->
+                        _state.update { it.copy(export = ExportProgress(format, done, total)) }
+                    }
+                    message(tr("Файл сохранён · ${format.label}", "File saved · ${format.label}"))
                 }
-                message(tr("Файл сохранён · ${format.label}", "File saved · ${format.label}"))
+                if (format == ExportFormat.BACKUP) monitored { write() } else write()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -207,7 +242,7 @@ class AppViewModel @Inject constructor(
             }
         }
     }
-    fun restoreFile(uri: Uri, pin: String, secret: String) = task {
+    fun restoreFile(uri: Uri, pin: String, secret: String) = backupTask {
         files.restore(uri, pin.toCharArray(), secret = secret.toCharArray())
         restored()
     }
@@ -218,7 +253,7 @@ class AppViewModel @Inject constructor(
         message(tr("Дневник восстановлен. Введите PIN копии. Автокопирование отключено.", "Diary restored. Enter the backup PIN. Automatic backups are off."))
     }
     fun signature() = drive?.signature().orEmpty()
-    fun shareBackup(send: (android.content.Intent) -> Unit) = task {
+    fun shareBackup(send: (android.content.Intent) -> Unit) = backupTask {
         val intent = files.shareBackup()
         if (local.database.value != null) send(intent)
     }
@@ -229,21 +264,29 @@ class AppViewModel @Inject constructor(
     fun disconnect(d: Destination) = task { center.disconnect(d) }
     fun schedule(d: Destination, value: Boolean) { center.automatic(d, value); refresh() }
     fun keep(d: Destination, count: Int) { center.keep(d, count); refresh() }
-    fun copyNow(d: Destination) = task { center.backup(d); message(tr("Копия сохранена и проверена", "Backup saved and verified")) }
+    fun copyNow(d: Destination) = backupTask { center.backup(d); message(tr("Копия сохранена. Контрольная сумма совпала", "Backup saved. Checksum matches")) }
+    private fun updatePins(d: Destination) {
+        _state.update { it.copy(protectedNames = center.protectedCopies(d), lastVerified = center.verifiedName(d)) }
+    }
+    fun togglePin(d: Destination, item: CopyItem) = task {
+        center.togglePin(d, item)
+        updatePins(d)
+    }
     fun listCopies(d: Destination) = task {
         _state.update { it.copy(items = emptyList()) }
         val items = center.list(d)
+        updatePins(d)
         _state.update { it.copy(items = items) }
     }
     private fun verified(count: Int) = message(tr("Копия проверена. Записей в дневнике — $count.", "Backup verified. Diary entries: $count."))
-    fun checkDrive(item: DriveBackup, pin: String, secret: String) = task {
+    fun checkDrive(item: DriveBackup, pin: String, secret: String) = backupTask {
         verified(local.verify(requireNotNull(drive).download(item), pin.toCharArray(), secret.toCharArray()))
     }
-    fun checkFile(uri: Uri, pin: String, secret: String) = task { verified(files.restore(uri, pin.toCharArray(), true, secret.toCharArray())) }
-    fun useCopy(d: Destination, item: CopyItem, pin: String, verify: Boolean, secret: String) = task {
-        val temp = center.download(d, item)
-        if (verify) verified(local.verify(temp, pin.toCharArray(), secret.toCharArray()))
-        else { local.restore(temp, pin.toCharArray(), secret.toCharArray()); restored() }
+    fun checkFile(uri: Uri, pin: String, secret: String) = backupTask { verified(files.restore(uri, pin.toCharArray(), true, secret.toCharArray())) }
+    fun useCopy(d: Destination, item: CopyItem, pin: String, verify: Boolean, secret: String) = backupTask {
+        val count = center.useCopy(d, item, pin.toCharArray(), secret.toCharArray(), verify)
+        updatePins(d)
+        if (verify) verified(count) else restored()
     }
     fun resetImport() {
         val old = state.value.preview

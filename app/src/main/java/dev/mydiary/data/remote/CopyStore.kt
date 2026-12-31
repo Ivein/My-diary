@@ -1,6 +1,7 @@
 package dev.mydiary.data.remote
 
 import dev.mydiary.tr
+import dev.mydiary.data.local.BackupMeter
 
 import android.content.ContentResolver
 import android.net.Uri
@@ -30,11 +31,12 @@ internal object CopyNames {
         val (time, owner, hash) = pattern.matchEntire(name)?.destructured ?: return null
         return CopyItem(name, id, time.toLong(), owner, hash)
     }
-    fun expired(items: List<CopyItem>, owner: String, keep: Int) =
-        items.filter { it.owner == owner }.distinctBy { it.id }.sortedByDescending { it.time }.drop(keep)
+    fun expired(items: List<CopyItem>, owner: String, keep: Int, protectedNames: Set<String> = emptySet()) =
+        items.filter { it.owner == owner }.distinctBy { it.id }.sortedByDescending { it.time }.drop(keep).filterNot { it.name in protectedNames }
 }
 
-internal fun InputStream.transferChecked(output: OutputStream? = null): String {
+internal fun InputStream.transferChecked(output: OutputStream? = null, total: Long = 0, space: File? = null): String {
+    val meter = BackupMeter.stage(if (output == null) tr("Проверка файла", "Checking file") else tr("Получение копии", "Downloading backup"))
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(65536)
     var size = 0L
@@ -42,7 +44,9 @@ internal fun InputStream.transferChecked(output: OutputStream? = null): String {
         val n = read(buffer)
         if (n < 0) break
         size += n
-        require(size <= dev.mydiary.data.local.BackupCrypto.MAX_BYTES) { tr("Копия превышает 512 МБ", "Backup exceeds 512 MB") }
+        require(size <= dev.mydiary.data.local.BackupCrypto.MAX_BYTES)
+        if (space != null && size % 4194304L < n) dev.mydiary.data.local.requireSpace(space, 4194304L)
+        meter.update(size, total)
         digest.update(buffer, 0, n)
         output?.write(buffer, 0, n)
     }
@@ -85,7 +89,7 @@ internal class TreeStore(private val resolver: ContentResolver, private val tree
         val folder = DocumentsContract.buildDocumentUriUsingTree(tree, root)
         val uri = checkNotNull(DocumentsContract.createDocument(resolver, folder, "application/octet-stream", name))
         try {
-            checkNotNull(resolver.openOutputStream(uri, "w")).use { out -> source.inputStream().use { it.copyTo(out) } }
+            checkNotNull(resolver.openOutputStream(uri, "w")).use { out -> source.inputStream().use { BackupMeter.stage(tr("Запись файла", "Writing file")).copy(it, out, source.length()) } }
             return requireNotNull(CopyNames.parse(name, uri.toString()))
         } catch (e: Exception) {
             runCatching { DocumentsContract.deleteDocument(resolver, uri) }
@@ -122,7 +126,9 @@ internal class DavStore(http: OkHttpClient, address: String, user: String, passw
             check(tag != null && tag.startsWith('"') && tag.endsWith('"') && tag.length > 2) {
                 tr("Сервер не вернул строгий ETag. Для синхронизации нужен другой WebDAV.", "Server did not provide a strong ETag. Choose another WebDAV server for sync.")
             }
-            target.outputStream().use { requireNotNull(response.body).byteStream().transferChecked(it) }
+            target.outputStream().use {
+                requireNotNull(response.body).byteStream().transferChecked(it, space = target.parentFile)
+            }
             tag
         }
     }
@@ -182,12 +188,19 @@ internal class DavStore(http: OkHttpClient, address: String, user: String, passw
         }
     }
     override fun put(name: String, source: File): CopyItem {
-        val body = source.asRequestBody("application/octet-stream".toMediaType())
+        val meter = BackupMeter.stage(tr("Отправка", "Uploading"))
+        val body = object : RequestBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun contentLength() = source.length()
+            override fun writeTo(sink: okio.BufferedSink) {
+                source.inputStream().use { meter.copy(it, sink.outputStream(), source.length()) }
+            }
+        }
         run(request(name).header("If-None-Match", "*").put(body)).close()
         return requireNotNull(CopyNames.parse(name, name))
     }
     override fun read(item: CopyItem, output: OutputStream?) {
-        val actual = run(request(item.name).get()).use { requireNotNull(it.body).byteStream().transferChecked(output) }
+        val actual = run(request(item.name).get()).use { requireNotNull(it.body).let { body -> body.byteStream().transferChecked(output, body.contentLength()) } }
         check(actual == item.digest) { tr("Контрольная сумма копии на сервере не совпадает", "Backup checksum mismatch on server") }
     }
     override fun remove(item: CopyItem) { run(request(item.name).delete()).close() }

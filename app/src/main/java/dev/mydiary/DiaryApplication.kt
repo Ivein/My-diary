@@ -18,8 +18,14 @@ class DiaryApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Capture paths before starting workers so a new transfer cannot be mistaken for a stale one.
+        val abandonedCopies = cacheDir.listFiles().orEmpty().filter { file ->
+            file.isFile && listOf("diary-snapshot-", "import-encrypted-", "verified-", "restore-download-")
+                .any { file.name.startsWith(it) } && file.extension in setOf("db", "mydiary")
+        }
         val abandonedExports = databaseList().filter { it.startsWith("export-") && it.endsWith(".db") }
         CoroutineScope(Dispatchers.IO).launch {
+            abandonedCopies.forEach { it.delete() }
             abandonedExports.forEach { deleteDatabase(it) }
             sqlCipherLoaded
             drive.ifPresent { it.schedule() }

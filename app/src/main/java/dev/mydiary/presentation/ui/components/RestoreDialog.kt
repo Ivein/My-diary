@@ -32,8 +32,15 @@ import java.time.Instant
         LaunchedEffect(Unit) { dismiss() }
     } else if (configured) {
         LaunchedEffect(d) { vm.listCopies(d) }
-        Browser(state, d.title, state.items, { it.id }, { dateLabel(it.time) + " · ." + it.name.substringAfterLast('.') + " · " + it.digest.take(6) },
-            dismiss, { vm.listCopies(d) }) { item, pin, verify, secret -> vm.useCopy(d, item, pin, verify, secret) }
+        Browser(state, d.title, state.items, { it.id }, { dateLabel(it.time) + " · ." + it.name.substringAfterLast('.') + " · " + it.digest.take(6) +
+                if (it.name == state.lastVerified) tr(" · Проверена", " · Verified")
+                else if (it.name in state.protectedNames) tr(" · Закреплена", " · Pinned") else "" },
+            dismiss, { vm.listCopies(d) }, extra = { item ->
+                if (item.name == state.lastVerified) Text(tr("Последняя проверенная копия защищена от автоудаления.", "Last verified backup is protected from automatic deletion."))
+                else TextButton({ vm.togglePin(d, item) }, enabled = !state.busy) {
+                    Text(if (item.name in state.protectedNames) tr("Открепить", "Unpin") else tr("Закрепить копию", "Pin backup"))
+                }
+            }) { item, pin, verify, secret -> vm.useCopy(d, item, pin, verify, secret) }
     } else if (d == Destination.DAV) {
         var address by remember { mutableStateOf("") }
         var user by remember { mutableStateOf("") }
@@ -56,7 +63,7 @@ import java.time.Instant
 }
 
 @Composable private fun <T : Any> Browser(state: AppState, title: String, copies: List<T>, id: (T) -> String, label: (T) -> String,
-    dismiss: () -> Unit, reload: () -> Unit, legacy: (() -> Unit)? = null, use: (T, String, Boolean, String) -> Unit) {
+    dismiss: () -> Unit, reload: () -> Unit, legacy: (() -> Unit)? = null, extra: @Composable (T) -> Unit = {}, use: (T, String, Boolean, String) -> Unit) {
     var selected by remember { mutableStateOf<T?>(null) }
     var secret by remember(selected) { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
@@ -77,6 +84,7 @@ import java.time.Instant
                         OutlinedButton({ selected = copy }, Modifier.fillMaxWidth(), enabled = !state.busy) { Text(label(copy)) }
                     }
                 } else {
+                    item { extra(choice) }
                     item { Text(label(choice), style = MaterialTheme.typography.titleSmall) }
                     item { Text(tr("Введите PIN на момент создания копии. При восстановлении текущие записи будут заменены, автокопирование отключится. Проверка не меняет дневник.", "Enter the PIN used to create the backup. Restoring replaces current entries and disables automatic backups. Verification keeps the diary intact.")) }
                     item { OutlinedTextField(pin, { v -> if (v.length <= 6 && v.all { it in '0'..'9' }) pin = v },

@@ -1,6 +1,7 @@
 package dev.mydiary.data.remote
 
 import dev.mydiary.tr
+import dev.mydiary.data.local.BackupMeter
 
 import android.content.Context
 import android.content.Intent
@@ -159,6 +160,36 @@ class BackupCenter @Inject constructor(
         }
     }
 
+    // A checksum confirms transport, not whether the database can actually be opened.
+    fun protectedCopies(d: Destination): Set<String> = buildSet {
+        addAll(prefs.getStringSet("pins$d", emptySet()).orEmpty())
+        verifiedName(d)?.let { add(it) }
+    }
+    fun verifiedName(d: Destination) = prefs.getString("verified$d", null)
+    private fun pin(d: Destination, name: String) {
+        val set = prefs.getStringSet("pins$d", emptySet()).orEmpty() + name
+        check(prefs.edit().putStringSet("pins$d", set).commit())
+    }
+    suspend fun togglePin(d: Destination, item: CopyItem) = withContext(Dispatchers.IO) {
+        gate.withLock {
+            if (item.name != verifiedName(d)) {
+                val set = prefs.getStringSet("pins$d", emptySet()).orEmpty()
+                if (item.name in set) check(prefs.edit().putStringSet("pins$d", set - item.name).commit())
+                else pin(d, item.name)
+            }
+        }
+    }
+    suspend fun changeProtection(change: suspend () -> Unit) = withContext(Dispatchers.IO) {
+        gate.withLock {
+            change()
+            Destination.entries.forEach { d ->
+                // beta1 only saved a timestamp. Resolve it when the folder is next available.
+                val last = prefs.getLong("last$d", 0)
+                if (last > 0L) check(prefs.edit().putLong("protectBefore$d", last).commit())
+            }
+        }
+    }
+
     suspend fun backup(d: Destination, scheduled: Boolean = false) = operation(d) { store ->
         if (scheduled && !status(d).automatic) return@operation
         val owner = if (d == Destination.CLOUD) {
@@ -166,16 +197,21 @@ class BackupCenter @Inject constructor(
         } else this.owner
         val file = session.snapshot()
         try {
-            val digest = file.inputStream().use { it.transferChecked() }
+            val digest = file.inputStream().use { it.transferChecked(total = file.length()) }
             val now = System.currentTimeMillis()
             val item = store.put("Diary-$now-$owner-$digest.${file.extension}", file)
             store.read(item)
             currentCoroutineContext().ensureActive()
             val listing = store.list()
             check(listing.any { it.name == item.name }) { tr("Файл не появился в папке", "File missing from folder") }
-            prefs.edit().putLong("last$d", now).remove("error$d").apply()
+            BackupMeter.stage(tr("Очистка старых копий", "Applying retention")).finish()
+            val protectBefore = prefs.getLong("protectBefore$d", 0)
+            if (protectBefore > 0L) {
+                listing.firstOrNull { it.owner == owner && it.time == protectBefore }?.let { pin(d, it.name) }
+            }
+            check(prefs.edit().remove("protectBefore$d").putLong("last$d", now).remove("error$d").commit())
             // Never prune another installation's backups or the freshly verified file.
-            CopyNames.expired(listing, owner, status(d).keep).filter { it.time < now }.forEach {
+            CopyNames.expired(listing, owner, status(d).keep, protectedCopies(d)).filter { it.time < now }.forEach {
                 currentCoroutineContext().ensureActive()
                 store.remove(it)
             }
@@ -184,12 +220,36 @@ class BackupCenter @Inject constructor(
 
     suspend fun list(d: Destination) = operation(d) { it.list().sortedByDescending(CopyItem::time) }
 
-    suspend fun download(d: Destination, item: CopyItem) = operation(d) { store ->
+    suspend fun useCopy(d: Destination, item: CopyItem, pin: CharArray, password: CharArray, verify: Boolean): Int =
+        try { operation(d) { store ->
+            val temp = download(store, item)
+            val count = if (verify) session.verify(temp, pin, password)
+                else { session.restore(temp, pin, password); 0 }
+            check(prefs.edit().putString("verified$d", item.name).commit())
+            count
+        } } finally { pin.fill(0.toChar()); password.fill(0.toChar()) }
+
+    suspend fun download(d: Destination, item: CopyItem) = operation(d) { download(it, item) }
+
+    private fun download(store: CopyStore, item: CopyItem): File {
         check(item in store.list()) { tr("Копия больше недоступна", "Backup no longer available") }
         val temp = File.createTempFile("verified-", ".db", context.cacheDir)
         try {
-            temp.outputStream().use { store.read(item, it) }
-            temp
+            temp.outputStream().use { output ->
+                store.read(item, object : java.io.OutputStream() {
+                    var remaining = 0L
+                    override fun write(b: Int) = output.write(b)
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        if (remaining < len) {
+                            remaining = 8388608L
+                            dev.mydiary.data.local.requireSpace(context.cacheDir, remaining)
+                        }
+                        output.write(b, off, len)
+                        remaining -= len
+                    }
+                })
+            }
+            return temp
         } catch (e: Exception) { temp.delete(); throw e }
     }
 }
