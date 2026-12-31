@@ -19,6 +19,8 @@ import javax.inject.Inject
 data class ExportProgress(val format: ExportFormat, val done: Int = 0, val total: Int? = null)
 
 data class AppState(
+    val review: RestorePreview? = null,
+    val restoreId: Long = 0,
     val step: dev.mydiary.data.local.BackupStep? = null,
     val protectedNames: Set<String> = emptySet(),
     val lastVerified: String? = null,
@@ -91,6 +93,28 @@ class AppViewModel @Inject constructor(
         }
     }
     fun message(text: String?) { _state.update { it.copy(message = text) } }
+    private var lockGeneration = 0L
+    private var pendingRestore: CompletableDeferred<Boolean>? = null
+    fun decideRestore(accept: Boolean) { pendingRestore?.complete(accept) }
+
+    // Resolve on Main so locking and answering the dialog cannot race each other.
+    private fun restoreTask(action: suspend (ConfirmRestore) -> Unit) = backupTask {
+        val generation = lockGeneration
+        action { preview ->
+            withContext(Dispatchers.Main.immediate) {
+                if (generation != lockGeneration || locking.value) return@withContext false
+                val response = CompletableDeferred<Boolean>()
+                pendingRestore = response
+                _state.update { it.copy(review = preview, step = null) }
+                try { withTimeoutOrNull(120_000L) { response.await() } == true }
+                finally {
+                    pendingRestore = null
+                    _state.update { it.copy(review = null) }
+                }
+            }
+        }
+    }
+
     private var activeMeter: BackupMeter? = null
     fun cancelBackup() { activeMeter?.cancel() }
 
@@ -135,6 +159,8 @@ class AppViewModel @Inject constructor(
     fun authenticated(action: suspend () -> Unit) = task { action() }
     fun disableBiometric() { session.disableBiometric(); refresh() }
     fun lock() {
+        lockGeneration++
+        decideRestore(false)
         locking.value = true
         if (state.value.transfer == null) resetImport()
         _state.update { it.copy(backups = emptyList(), items = emptyList()) }
@@ -158,8 +184,8 @@ class AppViewModel @Inject constructor(
         message(tr("Защита новых копий обновлена", "Protection updated for future backups"))
     }
 
-    fun restore(backup: DriveBackup, pin: String, secret: String) = backupTask {
-        local.restore(requireNotNull(drive).download(backup), pin.toCharArray(), secret.toCharArray())
+    fun restore(backup: DriveBackup, pin: String, secret: String) = restoreTask { confirm ->
+        local.restore(requireNotNull(drive).download(backup), pin.toCharArray(), secret.toCharArray(), confirm)
         restored()
     }
     private fun transfer(stage: String, action: suspend ((ImportProgress) -> Unit) -> Unit) {
@@ -242,14 +268,14 @@ class AppViewModel @Inject constructor(
             }
         }
     }
-    fun restoreFile(uri: Uri, pin: String, secret: String) = backupTask {
-        files.restore(uri, pin.toCharArray(), secret = secret.toCharArray())
+    fun restoreFile(uri: Uri, pin: String, secret: String) = restoreTask { confirm ->
+        files.restore(uri, pin.toCharArray(), secret = secret.toCharArray(), confirm = confirm)
         restored()
     }
     private fun restored() {
         drive?.automatic = false
         Destination.entries.forEach { center.automatic(it, false) }
-        _state.update { it.copy(items = emptyList(), preview = null, imported = null, backups = emptyList()) }
+        _state.update { it.copy(restoreId = it.restoreId + 1, items = emptyList(), preview = null, imported = null, backups = emptyList()) }
         message(tr("Дневник восстановлен. Введите PIN копии. Автокопирование отключено.", "Diary restored. Enter the backup PIN. Automatic backups are off."))
     }
     fun signature() = drive?.signature().orEmpty()
@@ -283,8 +309,8 @@ class AppViewModel @Inject constructor(
         verified(local.verify(requireNotNull(drive).download(item), pin.toCharArray(), secret.toCharArray()))
     }
     fun checkFile(uri: Uri, pin: String, secret: String) = backupTask { verified(files.restore(uri, pin.toCharArray(), true, secret.toCharArray())) }
-    fun useCopy(d: Destination, item: CopyItem, pin: String, verify: Boolean, secret: String) = backupTask {
-        val count = center.useCopy(d, item, pin.toCharArray(), secret.toCharArray(), verify)
+    fun useCopy(d: Destination, item: CopyItem, pin: String, verify: Boolean, secret: String) = restoreTask { confirm ->
+        val count = center.useCopy(d, item, pin.toCharArray(), secret.toCharArray(), verify, confirm)
         updatePins(d)
         if (verify) verified(count) else restored()
     }

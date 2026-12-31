@@ -220,11 +220,12 @@ class BackupCenter @Inject constructor(
 
     suspend fun list(d: Destination) = operation(d) { it.list().sortedByDescending(CopyItem::time) }
 
-    suspend fun useCopy(d: Destination, item: CopyItem, pin: CharArray, password: CharArray, verify: Boolean): Int =
+    suspend fun useCopy(d: Destination, item: CopyItem, pin: CharArray, password: CharArray, verify: Boolean,
+                        confirm: dev.mydiary.domain.model.ConfirmRestore? = null): Int =
         try { operation(d) { store ->
             val temp = download(store, item)
             val count = if (verify) session.verify(temp, pin, password)
-                else { session.restore(temp, pin, password); 0 }
+                else { session.restore(temp, pin, password, confirm); 0 }
             check(prefs.edit().putString("verified$d", item.name).commit())
             count
         } } finally { pin.fill(0.toChar()); password.fill(0.toChar()) }

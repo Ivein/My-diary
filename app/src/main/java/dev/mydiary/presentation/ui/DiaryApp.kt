@@ -21,6 +21,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import dev.mydiary.data.export.ExportFormat
+import dev.mydiary.data.export.BackupHeader
+import dev.mydiary.presentation.ui.components.RestoreReview
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.mydiary.presentation.ui.components.NavigationMotion
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -45,7 +49,7 @@ import java.util.UUID
     val state by vm.state.collectAsStateWithLifecycle()
     val unlocked by vm.unlocked.collectAsStateWithLifecycle()
     val entriesModel: EntriesViewModel = hiltViewModel()
-    val nav = rememberNavController()
+    val nav = key(state.restoreId) { rememberNavController() }
     val current by nav.currentBackStackEntryAsState()
     val route = current?.destination?.route.orEmpty()
     val page = unlocked && (route.startsWith("view/") || route.startsWith("edit/"))
@@ -107,9 +111,20 @@ import java.util.UUID
         }
     }
     val snackbar = remember { SnackbarHostState() }
+    var handledRestore by rememberSaveable { mutableStateOf(0L) }
+    LaunchedEffect(state.restoreId) {
+        if (state.restoreId != handledRestore) {
+            handledRestore = state.restoreId
+            showRestore = false
+            source = null
+            remote = null
+            backupPin = ""
+            backupSecret = ""
+            entriesModel.resetFilters()
+        }
+    }
     LaunchedEffect(state.message) {
         state.message?.let { message ->
-            if (message.startsWith(tr("Дневник восстановлен", "Diary restored"))) { showRestore = false; source = null; remote = null; backupPin = "" }
             if (unlocked && !showRestore && remote == null && source == null) snackbar.showSnackbar(message)
         }
     }
@@ -122,7 +137,9 @@ import java.util.UUID
                     entriesModel.feed.collect { }
                 }
                 PinScreen(pendingImport = state.transfer != null, pattern = state.pattern, delaySeconds = state.delaySeconds, attempts = state.attempts,
-                    patternLogin = vm::patternLogin, dav = { vm.message(null); remote = Destination.DAV }, setup = vm.setup, biometric = state.biometric, busy = state.busy, error = state.message,
+                    patternLogin = vm::patternLogin, dav = { vm.message(null); remote = Destination.DAV }, setup = vm.setup, biometric = state.biometric, busy = state.busy, error = state.message ?: if (source != null && vm.setup)
+                        tr("Сначала откройте текущий дневник, чтобы продолжить восстановление.",
+                            "Unlock your current diary to continue restoring.") else null,
                     unlock = vm::unlock, bio = { biometric(false) }, localRestore = localRestore, restore = { showRestore = true; driveAction("restore") })
             } else {
                 CompositionLocalProvider(LocalWeekend provides rememberWeekend(), LocalThumbnails provides remember { Thumbnails() }) {
@@ -223,29 +240,52 @@ import java.util.UUID
             if (!vm.setup || unlocked) remote?.let { d -> CopiesDialog(vm, state, d) { remote = null; vm.message(null) } }
             val selectedSource = source
             if (selectedSource != null && (!vm.setup || unlocked)) {
+                val info by produceState<Result<BackupHeader>?>(null, selectedSource) {
+                    value = withContext(Dispatchers.IO) {
+                        runCatching { BackupHeader.read(context.contentResolver, Uri.parse(selectedSource)) }
+                    }
+                }
+                val header = info?.getOrNull()
+                val ready = !state.busy && header != null && backupPin.length in 4..6 &&
+                    (!header.enhanced || backupSecret.isNotEmpty())
                 AlertDialog(onDismissRequest = { if (!state.busy) { source = null; backupPin = "" } },
                     title = { Text(tr("Проверка и восстановление", "Verify and restore")) }, text = {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
+                            if (header == null) {
+                                if (info == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                else Text((info?.exceptionOrNull() as? IllegalArgumentException)?.message
+                                    ?: tr("Не удалось прочитать файл. Проверьте доступ и выберите копию заново.",
+                                        "Cannot read file. Check access and choose the backup again."),
+                                    color = MaterialTheme.colorScheme.error)
+                                return@Column
+                            }
+                            Text(header.name, style = MaterialTheme.typography.titleMedium, maxLines = 3)
+                            Text((if (header.enhanced) tr("PIN и пароль", "PIN and password") else tr("Только PIN", "PIN only")) +
+                                (header.bytes?.let { " · %.2f ".format(it / 1048576.0) + tr("МиБ", "MiB") } ?: ""),
+                                style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.height(12.dp))
                             Text(tr("Введите PIN, который действовал при создании копии.", "Enter the PIN used when the backup was created."))
                             if (vm.setup) Text(tr("Текущие записи будут заменены. Автокопирование отключится.", "This replaces current entries and turns off automatic backups."))
                             OutlinedTextField(backupPin, { if (it.length <= 6 && it.all { c -> c in '0'..'9' }) backupPin = it },
                                 label = { Text(tr("PIN резервной копии", "Backup PIN")) }, singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                 visualTransformation = PasswordVisualTransformation())
-                            dev.mydiary.presentation.ui.components.BackupPasswordField(backupSecret, { backupSecret = it })
-                            TextButton(enabled = !state.busy && backupPin.length in 4..6, onClick = {
+                            if (header.enhanced) dev.mydiary.presentation.ui.components.BackupPasswordField(backupSecret, { backupSecret = it }, tr("Пароль копии", "Backup password"))
+                            TextButton(enabled = ready, onClick = {
                                 vm.checkFile(Uri.parse(selectedSource), backupPin, backupSecret); backupSecret = ""; backupPin = ""
                             }) { Text(tr("Проверить без замены", "Verify only")) }
                             state.message?.let { Text(it) }
                         }
                     }, confirmButton = {
-                        TextButton(enabled = !state.busy && backupPin.length in 4..6, onClick = {
+                        TextButton(enabled = ready, onClick = {
                             vm.restoreFile(Uri.parse(selectedSource), backupPin, backupSecret); backupSecret = ""; backupPin = ""
-                        }) { Text(if (vm.setup) tr("Заменить дневник", "Replace diary") else tr("Восстановить", "Restore")) }
+                        }) { Text(tr("К восстановлению", "Review and restore")) }
                     }, dismissButton = { TextButton(enabled = !state.busy, onClick = { source = null; backupPin = "" }) { Text(tr("Отмена", "Cancel")) } })
             }
             if (showRestore && (!vm.setup || unlocked)) RestoreDialog(state, legacy = { driveAction("legacy") }, checkCopy = vm::checkDrive, dismiss = { showRestore = false }, reload = { driveAction("restore") }, restore = vm::restore)
-            if (((state.busy || state.export != null || state.transfer != null) && unlocked && !showRestore) || (state.step != null && (unlocked || !vm.setup))) Dialog(onDismissRequest = {}) {
+            val review = state.review
+            if (review != null && (unlocked || !vm.setup)) RestoreReview(review, vm::decideRestore)
+            else if (((state.busy || state.export != null || state.transfer != null) && unlocked && !showRestore) || (state.step != null && (unlocked || !vm.setup))) Dialog(onDismissRequest = {}) {
                 val export = state.export
                 val transfer = state.transfer
                 val keepAwake = (export != null && state.step == null) || transfer != null

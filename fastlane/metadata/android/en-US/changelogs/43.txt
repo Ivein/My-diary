@@ -1,0 +1,1 @@
+Review a verified backup before restoring it. See the date range, diaries, entries and drafts. Use the original PIN for .db and both the PIN and backup password for .mydiary. Cancelling keeps your current entries.

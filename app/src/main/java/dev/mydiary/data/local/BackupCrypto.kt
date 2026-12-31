@@ -6,12 +6,13 @@ import java.io.File
 import java.nio.CharBuffer
 import java.security.MessageDigest
 
+internal fun encodedLength(size: Long) = size + 51 + ((size + 262143) / 262144) * 16
+
 /** v1 wraps the intact SQLCipher database. Only the wrapped profile lives on this device. */
 @Keep
 internal object BackupCrypto {
     const val MAX_DB = 0xffff_ffffL * 262144L
     const val MAX_BYTES = MAX_DB + 51 + 0xffff_ffffL * 16
-    fun encodedLength(size: Long) = size + 51 + ((size + 262143) / 262144) * 16
     private val magic = "MYDIARY".toByteArray(Charsets.US_ASCII)
     init { System.loadLibrary("diarypin") }
     private external fun deriveKey(password: ByteArray, salt: ByteArray): ByteArray?

@@ -195,6 +195,13 @@ import dev.mydiary.presentation.ui.components.dateLabel
                         }
                     }
                     SettingsPage.TRANSFER -> {
+                        SettingsCard(tr("Восстановить дневник", "Restore diary")) {
+                            Text(tr("Выберите резервную копию My diary (.mydiary или .db). Перед заменой вы увидите число записей и даты.",
+                                "Choose a My diary backup (.mydiary or .db). Review the entry count and dates before replacing your diary."))
+                            OutlinedButton(localRestore, Modifier.fillMaxWidth(), enabled = !state.busy) {
+                                Text(tr("Выбрать копию", "Choose backup"))
+                            }
+                        }
                         SettingsCard(tr("Экспорт записей", "Export entries")) {
                             Text(tr("PDF и Markdown включают открытые записи и черновики текущего дневника без шифрования. Капсулы в экспорт не попадают. Резервная копия включает все дневники и капсулы.", "PDF and Markdown contain unencrypted entries and drafts from this diary. They exclude time capsules. Backups include all diaries and capsules."), style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

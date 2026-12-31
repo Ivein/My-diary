@@ -20,7 +20,7 @@ import java.time.Instant
     checkCopy: (DriveBackup, String, String) -> Unit, restore: (DriveBackup, String, String) -> Unit) {
     Browser(state, "Google Drive", state.backups, { it.id }, {
         runCatching { dateLabel(Instant.parse(it.createdTime).toEpochMilli()) }.getOrDefault(it.name) + " · ." + it.name.substringAfterLast('.')
-    }, dismiss, reload, legacy) { item, pin, verify, secret ->
+    }, dismiss, reload, legacy, name = { it.name }) { item, pin, verify, secret ->
         if (verify) checkCopy(item, pin, secret) else restore(item, pin, secret)
     }
 }
@@ -35,7 +35,7 @@ import java.time.Instant
         Browser(state, d.title, state.items, { it.id }, { dateLabel(it.time) + " · ." + it.name.substringAfterLast('.') + " · " + it.digest.take(6) +
                 if (it.name == state.lastVerified) tr(" · Проверена", " · Verified")
                 else if (it.name in state.protectedNames) tr(" · Закреплена", " · Pinned") else "" },
-            dismiss, { vm.listCopies(d) }, extra = { item ->
+            dismiss, { vm.listCopies(d) }, name = { it.name }, extra = { item ->
                 if (item.name == state.lastVerified) Text(tr("Последняя проверенная копия защищена от автоудаления.", "Last verified backup is protected from automatic deletion."))
                 else TextButton({ vm.togglePin(d, item) }, enabled = !state.busy) {
                     Text(if (item.name in state.protectedNames) tr("Открепить", "Unpin") else tr("Закрепить копию", "Pin backup"))
@@ -63,11 +63,13 @@ import java.time.Instant
 }
 
 @Composable private fun <T : Any> Browser(state: AppState, title: String, copies: List<T>, id: (T) -> String, label: (T) -> String,
-    dismiss: () -> Unit, reload: () -> Unit, legacy: (() -> Unit)? = null, extra: @Composable (T) -> Unit = {}, use: (T, String, Boolean, String) -> Unit) {
+    dismiss: () -> Unit, reload: () -> Unit, legacy: (() -> Unit)? = null, name: (T) -> String, extra: @Composable (T) -> Unit = {}, use: (T, String, Boolean, String) -> Unit) {
     var selected by remember { mutableStateOf<T?>(null) }
     var secret by remember(selected) { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
     val choice = selected
+    val enhanced = choice != null && name(choice).endsWith(".mydiary", true)
+    val ready = !state.busy && pin.length in 4..6 && (!enhanced || secret.isNotEmpty())
     fun back() {
         if (state.busy) return
         if (choice == null) dismiss() else { selected = null; pin = "" }
@@ -90,12 +92,12 @@ import java.time.Instant
                     item { OutlinedTextField(pin, { v -> if (v.length <= 6 && v.all { it in '0'..'9' }) pin = v },
                         label = { Text(tr("PIN резервной копии", "Backup PIN")) }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)) }
-                    item { BackupPasswordField(secret, { secret = it }) }
-                    item { OutlinedButton({ use(choice, pin, true, secret); secret = ""; pin = "" }, enabled = !state.busy && pin.length in 4..6) { Text(tr("Проверить без замены", "Verify only")) } }
+                    if (enhanced) item { BackupPasswordField(secret, { secret = it }, tr("Пароль копии", "Backup password")) }
+                    item { OutlinedButton({ use(choice, pin, true, secret); secret = ""; pin = "" }, enabled = ready) { Text(tr("Проверить без замены", "Verify only")) } }
                 }
             }
         }, confirmButton = {
             if (choice == null) TextButton(reload, enabled = !state.busy) { Text(tr("Обновить", "Refresh")) }
-            else TextButton({ use(choice, pin, false, secret); secret = ""; pin = "" }, enabled = !state.busy && pin.length in 4..6) { Text(tr("Заменить дневник", "Replace diary"), color = MaterialTheme.colorScheme.error) }
+            else TextButton({ use(choice, pin, false, secret); secret = ""; pin = "" }, enabled = ready) { Text(tr("К восстановлению", "Review and restore")) }
         }, dismissButton = { TextButton(::back, enabled = !state.busy) { Text(if (choice == null) tr("Закрыть", "Close") else tr("Назад", "Back")) } })
 }

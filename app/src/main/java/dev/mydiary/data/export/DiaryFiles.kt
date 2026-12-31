@@ -104,7 +104,8 @@ class DiaryFiles @Inject constructor(@ApplicationContext private val context: Co
         }
     }
 
-    suspend fun restore(uri: Uri, pin: CharArray, verifyOnly: Boolean = false, secret: CharArray = charArrayOf()) = withContext(Dispatchers.IO) {
+    suspend fun restore(uri: Uri, pin: CharArray, verifyOnly: Boolean = false, secret: CharArray = charArrayOf(),
+                        confirm: ConfirmRestore? = null) = withContext(Dispatchers.IO) {
         val temp = File.createTempFile("import-encrypted-", ".db", context.cacheDir)
         try {
             requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
@@ -120,7 +121,7 @@ class DiaryFiles @Inject constructor(@ApplicationContext private val context: Co
                     require(temp.length() >= 4096) { tr("Файл резервной копии повреждён", "Damaged backup file") }
                 }
             }
-            if (verifyOnly) session.verify(temp, pin, secret) else { session.restore(temp, pin, secret); 0 }
+            if (verifyOnly) session.verify(temp, pin, secret) else { session.restore(temp, pin, secret, confirm); 0 }
         } finally { temp.delete(); secret.fill(0.toChar()); pin.fill('\u0000') }
     }
 

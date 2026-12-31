@@ -12,6 +12,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.mydiary.domain.model.Entry
+import dev.mydiary.domain.model.ConfirmRestore
+import dev.mydiary.domain.model.RestorePreview
 import dev.mydiary.sqlCipherLoaded
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -295,7 +297,7 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
             check(!File(file.path + "-journal").let { it.exists() && it.length() > 0 }) { tr("Сначала откройте дневник для завершения записи", "Open your diary to finish saving") }
             // TRUNCATE journal + all writers behind gate: never upload an incomplete WAL snapshot.
             val protect = vault.protectedBackups
-            requireSpace(context.cacheDir, if (protect) BackupCrypto.encodedLength(file.length()) else file.length())
+            requireSpace(context.cacheDir, if (protect) encodedLength(file.length()) else file.length())
             val snapshot = File.createTempFile("diary-snapshot-", if (protect) ".mydiary" else ".db", context.cacheDir)
             try {
                 if (protect) BackupCrypto.encrypt(vault, file, snapshot) else {
@@ -306,19 +308,20 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
             } catch (e: Throwable) { snapshot.delete(); throw e }
         }
     }
-    suspend fun restore(candidate: File, pin: CharArray, secret: CharArray = charArrayOf()) {
-        processCopy(candidate, pin, true, secret)
+    suspend fun restore(candidate: File, pin: CharArray, secret: CharArray = charArrayOf(),
+                        confirm: ConfirmRestore? = null) {
+        processCopy(candidate, pin, true, secret, confirm)
     }
 
     suspend fun verify(candidate: File, pin: CharArray, secret: CharArray = charArrayOf()) =
-        processCopy(candidate, pin, false, secret)
+        processCopy(candidate, pin, false, secret, null)
 
     // The input is always a disposable file, never the source selected by the user.
-    private suspend fun processCopy(candidate: File, pin: CharArray, installCopy: Boolean, secret: CharArray): Int =
-        try { checkCopy(candidate, pin, installCopy, secret) }
+    private suspend fun processCopy(candidate: File, pin: CharArray, installCopy: Boolean, secret: CharArray, confirm: ConfirmRestore?): Int =
+        try { checkCopy(candidate, pin, installCopy, secret, confirm) }
         finally { pin.fill('\u0000'); secret.fill('\u0000'); candidate.delete() }
 
-    private suspend fun checkCopy(candidate: File, pin: CharArray, installCopy: Boolean, secret: CharArray): Int = withContext(Dispatchers.IO) {
+    private suspend fun checkCopy(candidate: File, pin: CharArray, installCopy: Boolean, secret: CharArray, confirm: ConfirmRestore?): Int = withContext(Dispatchers.IO) {
         gate.withLock {
             val target = context.getDatabasePath("restore-check.db")
             var password: ByteArray? = null
@@ -335,6 +338,7 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
                 val checking = BackupMeter.stage(tr("Проверка базы", "Checking database"))
                 val checked = open("restore-check.db", raw)
                 val count: Int
+                val preview: RestorePreview?
                 val settings: org.json.JSONObject?
                 try {
                     val sql = checked.openHelper.writableDatabase
@@ -342,9 +346,21 @@ class DiarySession @Inject constructor(@ApplicationContext private val context: 
                     sql.query("PRAGMA foreign_key_check").use { c -> check(!c.moveToFirst()) }
                     settings = checked.entries().appearance()?.let { org.json.JSONObject(it) }
                     count = checked.entries().countActive()
+                    preview = if (confirm == null) null else sql.query(
+                        """SELECT sum(draft), min(createdAt), max(createdAt), (SELECT count(*) FROM notebooks)
+                           FROM entries WHERE deletedAt IS NULL"""
+                    ).use { row ->
+                        check(row.moveToFirst())
+                        RestorePreview(count, row.getInt(0), row.getInt(3),
+                            if (row.isNull(1)) null else row.getLong(1),
+                            if (row.isNull(2)) null else row.getLong(2), isSetup)
+                    }
                 } finally { checked.close() }
                 checking.checkActive()
                 if (!installCopy) return@withLock count
+                // Keep the checked file private until the user decides. No second download or swap.
+                if (preview != null && confirm != null && !confirm(preview)) throw CancellationException()
+                checking.checkActive()
                 _database.value?.let { flush(it) }
                 java.io.RandomAccessFile(target, "rw").use { it.fd.sync() }
                 val journal = RestoreJournal(file)

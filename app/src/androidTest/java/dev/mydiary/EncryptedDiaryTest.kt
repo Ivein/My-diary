@@ -518,6 +518,41 @@ class EncryptedDiaryTest {
         Unit
     }
 
+    @Test fun reviewBeforeReplacingDiary() = runBlocking {
+        fun pin() = "432156".toCharArray()
+        fun password() = "backup test pass".toCharArray()
+        session.unlock(pin(), pin())
+        val first = Entry("first", "Before", "Saved text", 1600000000000L)
+        repo.save(first)
+        repo.save(first.copy(id = "second", createdAt = first.createdAt + 86400000L))
+        session.configureBackups(charArrayOf(), password())
+        val files = dev.mydiary.data.export.DiaryFiles(context, session)
+        val backup = session.snapshot()
+        val uri = android.net.Uri.fromFile(backup)
+        try {
+            check(dev.mydiary.data.export.BackupHeader.read(context.contentResolver, uri).enhanced)
+            repo.save(first.copy(body = "Current text"))
+            var review: RestorePreview? = null
+            val cancelled = runCatching {
+                files.restore(uri, pin(), secret = password()) { review = it; false }
+            }
+            check(cancelled.exceptionOrNull() is CancellationException)
+            check(review == RestorePreview(2, 0, 1, first.createdAt, first.createdAt + 86400000L, true))
+            check(repo.get("first")?.body == "Current text")
+            files.restore(uri, pin(), secret = password()) { it == review }
+            check(session.database.value == null)
+            session.unlock(pin())
+            check(repo.get("first")?.body == "Saved text")
+            session.lock()
+            context.deleteDatabase("diary.db")
+            session.vault.clearPinMetadata()
+            session.vault.removeBackupKey()
+            files.restore(uri, pin(), secret = password()) { !it.replacesExisting && it.entries == 2 }
+            session.unlock(pin())
+            check(repo.get("second")?.body == "Saved text")
+        } finally { backup.delete() }
+    }
+
     @Test fun portableProtectedBackup() = runBlocking {
         fun pin() = "123456".toCharArray()
         fun password() = "снежный декабрь 🔐".toCharArray()
